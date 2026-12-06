@@ -2,6 +2,33 @@
 // Source of truth: repo-root CHANGELOG.md.
 window.WHETSTONE_CHANGELOG = [
   {
+    "ver": "3.19.0",
+    "date": "2026-12-06",
+    "sections": [
+      {
+        "name": "added",
+        "bullets": [
+          "run the headroom proxy on another machine over ssh (#159)"
+        ]
+      },
+      {
+        "name": "fixed",
+        "bullets": [
+          "audit findings — safe proxy kills, env allowlist, idle reaping (#160)",
+          "watch the release run by id instead of prompting (#155)"
+        ]
+      },
+      {
+        "name": "changed",
+        "bullets": [
+          "bump clap from 4.6.9 to 4.6.10 (#158)",
+          "bump anyhow from 1.0.104 to 1.0.105 (#157)",
+          "bump clap from 4.6.7 to 4.6.9 (#156)"
+        ]
+      }
+    ]
+  },
+  {
     "ver": "3.18.0",
     "date": "2026-11-24",
     "sections": [
@@ -152,24 +179,6 @@ window.WHETSTONE_CHANGELOG = [
           "bump ureq from 2.12.1 to 3.4.1 (#119)",
           "bump dirs from 6.0.0 to 7.0.0 (#118)",
           "bump serde_json from 1.0.149 to 1.0.151 (#116)"
-        ]
-      }
-    ]
-  },
-  {
-    "ver": "3.14.2",
-    "date": "2026-09-01",
-    "sections": [
-      {
-        "name": "added",
-        "bullets": [
-          "add Tool Search toggle and Headroom rollout/shaper knobs (#97)"
-        ]
-      },
-      {
-        "name": "fixed",
-        "bullets": [
-          "correctly update mise-managed Claude Code installs (#98)"
         ]
       }
     ]

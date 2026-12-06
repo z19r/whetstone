@@ -4,6 +4,23 @@ All notable changes to whetstone will be documented in this file.
 
 ## [Unreleased]
 
+## [3.19.0] - 2026-12-06
+
+### Added
+
+- run the headroom proxy on another machine over ssh (#159)
+
+### Fixed
+
+- audit findings — safe proxy kills, env allowlist, idle reaping (#160)
+- watch the release run by id instead of prompting (#155)
+
+### Changed
+
+- bump clap from 4.6.9 to 4.6.10 (#158)
+- bump anyhow from 1.0.104 to 1.0.105 (#157)
+- bump clap from 4.6.7 to 4.6.9 (#156)
+
 ## [3.18.0] - 2026-11-24
 
 ### Added
