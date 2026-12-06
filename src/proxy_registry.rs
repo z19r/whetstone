@@ -23,6 +23,8 @@ pub struct ProxySpec {
     pub anthropic_api_url: Option<String>,
     /// The `HEADROOM_*` apply set, EXCLUDING `HEADROOM_MEMORY_DB_PATH`.
     pub env: BTreeMap<String, String>,
+    /// SSH destination when the proxy runs on another machine; `None` = local.
+    pub remote: Option<String>,
 }
 
 fn canonical(spec: &ProxySpec) -> String {
@@ -44,6 +46,12 @@ fn canonical(spec: &ProxySpec) -> String {
         s.push_str(k);
         s.push('=');
         s.push_str(v);
+        s.push('\n');
+    }
+    // Only rendered when set, so local fingerprints predate this field.
+    if let Some(remote) = &spec.remote {
+        s.push_str("remote=");
+        s.push_str(remote);
         s.push('\n');
     }
     s
@@ -71,7 +79,11 @@ const REGISTRY_FILENAME: &str = "proxies.json";
 pub struct ProxyEntry {
     pub fingerprint: String,
     pub port: u16,
+    /// The `headroom proxy` pid, or the `ssh` tunnel pid for a remote proxy.
     pub pid: u32,
+    /// SSH destination the tunnel on `port` leads to; `None` = local proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 /// The set of live whetstone-spawned proxies. Persisted to
@@ -284,6 +296,7 @@ pub fn resolve(
                 fingerprint,
                 port,
                 pid,
+                remote: spec.remote.clone(),
             });
             ProxyOutcome::Spawned(port)
         }
@@ -319,6 +332,7 @@ mod tests {
                 fingerprint: "abc123".into(),
                 port: 8801,
                 pid: 4242,
+                remote: None,
             }],
         };
         reg.save(&path).unwrap();
@@ -343,7 +357,38 @@ mod tests {
             memory: false,
             anthropic_api_url: None,
             env: BTreeMap::new(),
+            remote: None,
         }
+    }
+
+    #[test]
+    fn local_fingerprint_is_unchanged_by_the_remote_field() {
+        // Pinned: live local proxies registered before `remote` existed must
+        // still match after an upgrade.
+        assert_eq!(canonical(&base()), "sp=agent-90\ntel=0\nmem=0\nurl=\n");
+    }
+
+    #[test]
+    fn remote_changes_the_fingerprint() {
+        let remote = ProxySpec {
+            remote: Some("me@box".into()),
+            ..base()
+        };
+        let other = ProxySpec {
+            remote: Some("me@other".into()),
+            ..base()
+        };
+        assert_ne!(proxy_fingerprint(&base()), proxy_fingerprint(&remote));
+        assert_ne!(proxy_fingerprint(&remote), proxy_fingerprint(&other));
+    }
+
+    #[test]
+    fn registry_written_before_remote_existed_still_loads() {
+        let reg: Registry = serde_json::from_str(
+            r#"{"entries":[{"fingerprint":"a","port":8787,"pid":1}]}"#,
+        )
+        .unwrap();
+        assert_eq!(reg.entries[0].remote, None);
     }
 
     #[test]
@@ -452,6 +497,7 @@ mod tests {
             fingerprint: fp.into(),
             port,
             pid: 1,
+            remote: None,
         }
     }
 
@@ -502,6 +548,7 @@ mod tests {
                 fingerprint: fp,
                 port: 8801,
                 pid: 7,
+                remote: None,
             }],
         };
 
@@ -526,6 +573,7 @@ mod tests {
                 fingerprint: fp,
                 port: 8801,
                 pid: 7,
+                remote: None,
             }],
         };
 
@@ -559,6 +607,7 @@ mod tests {
                 fingerprint: fp.clone(),
                 port: 8801,
                 pid: 7,
+                remote: None,
             }],
         };
 
@@ -592,6 +641,7 @@ mod tests {
                 fingerprint: "other".into(),
                 port: ANCHOR_PORT,
                 pid: 1,
+                remote: None,
             }],
         };
 
@@ -628,11 +678,13 @@ mod tests {
                     fingerprint: "a".into(),
                     port: 8787,
                     pid: 11,
+                    remote: None,
                 },
                 ProxyEntry {
                     fingerprint: "b".into(),
                     port: 8801,
                     pid: 22,
+                    remote: None,
                 },
             ],
         };

@@ -3,7 +3,7 @@
 | Command | Description |
 |---------|-------------|
 | `whetstone` | Start Claude Code through Headroom (waits for proxy, then `headroom wrap claude`) |
-| `whetstone setup [--full] [--headroom-extras EXTRAS]` | Install/configure all components (auto-detects v2 and hands off to `migrate`) |
+| `whetstone setup [--full] [--headroom-extras EXTRAS] [--headroom-remote SSH_DEST [--remote-install]]` | Install/configure all components (auto-detects v2 and hands off to `migrate`) |
 | `whetstone project uninstall` | Interactive removal of whetstone files from the current project |
 | `whetstone global uninstall` | Interactive removal of global components (binaries, RTK, Headroom) |
 | `whetstone claude [args...]` | Run Claude Code through Headroom |
@@ -66,6 +66,48 @@ the directory is not a v3 project, or `--model` was passed explicitly.
 | `all` (default) | `headroom-ai[proxy,code,mcp]` |
 | `none` | `headroom-ai` (base only) |
 | `proxy,code` | `headroom-ai[proxy,code]` (custom) |
+
+## Remote Headroom
+
+The Headroom proxy can run on another machine. Whetstone reaches it over an
+SSH tunnel: the proxy stays bound to the remote's `127.0.0.1`, and a local
+`ssh -L` makes it look like a local port, so nothing is exposed on the network.
+
+```
+whetstone setup                                   # asks "This machine / A remote machine"
+whetstone setup --headroom-remote me@big-box --remote-install   # non-interactive
+```
+
+- **Setting:** `headroom_remote`, an ssh destination (`user@host`, an
+  `~/.ssh/config` alias, or `ssh://user@host:2222`), stored per project
+  (`.claude/whetstone.json`) or globally (`~/.whetstone/settings.json`), and
+  editable as **Headroom Remote** in `whetstone settings`. A project value of
+  `local` overrides a global remote. Ports, keys and jump hosts belong in the
+  destination or your ssh config; whetstone stores no credentials.
+- **Login:** key or agent auth is required (ssh runs with `BatchMode=yes`).
+  Setup offers to run `ssh-copy-id`. A host you have never connected to is
+  refused rather than trusted silently.
+- **Install:** setup can install Headroom on the remote (uv into the remote
+  user's home, no sudo). `whetstone install-tools` repairs it, `whetstone
+  update` upgrades it, `whetstone doctor` checks login, install, and that a
+  proxy with this project's config actually starts there.
+- **Proxies:** per config, exactly like local. Each distinct config gets its
+  own remote proxy (state in the remote's `~/.whetstone/proxies/`) and its own
+  tunnel; a second session with the same config reuses both with no ssh
+  round trip.
+- **Local Headroom is still required.** It is the client: `headroom wrap
+  claude` and the `headroom_retrieve` MCP tool run locally and talk to the
+  tunnel.
+- **Remote unreachable:** whetstone warns and starts a local proxy for that
+  session.
+- **Memory** (`--memory`) lives on the remote, under its `~/.headroom/`.
+  Existing local memory is not copied over.
+
+Limits: `HEADROOM_*` variables exported in your shell reach a local proxy but
+are not forwarded to a remote one (use `headroom_env` instead). Remote proxies
+are not stopped when idle; `whetstone update` leaves running ones on the old
+version, and `whetstone install-tools --force` or `whetstone global uninstall`
+stops them.
 
 ## Versioning & Updates
 

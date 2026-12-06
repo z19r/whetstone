@@ -266,6 +266,7 @@ enum SettingId {
     HeadroomSavingsProfile,
     EnableToolSearch,
     AnthropicApiUrl,
+    HeadroomRemote,
 }
 
 const SETTINGS: &[SettingId] = &[
@@ -283,6 +284,7 @@ const SETTINGS: &[SettingId] = &[
     SettingId::HeadroomSavingsProfile,
     SettingId::EnableToolSearch,
     SettingId::AnthropicApiUrl,
+    SettingId::HeadroomRemote,
 ];
 
 /// The shape of a setting's *value* control, independent of its scope.
@@ -311,7 +313,8 @@ fn control_kind(id: SettingId) -> Control {
         | SettingId::HeadroomBudget
         | SettingId::HeadroomRolloutChannel
         | SettingId::HeadroomOutputShaper
-        | SettingId::AnthropicApiUrl => Control::Text,
+        | SettingId::AnthropicApiUrl
+        | SettingId::HeadroomRemote => Control::Text,
     }
 }
 
@@ -332,6 +335,7 @@ fn label(id: SettingId) -> &'static str {
         SettingId::HeadroomSavingsProfile => "Headroom Savings Profile",
         SettingId::EnableToolSearch => "Tool Search",
         SettingId::AnthropicApiUrl => "Anthropic API URL",
+        SettingId::HeadroomRemote => "Headroom Remote",
     }
 }
 
@@ -402,6 +406,35 @@ struct SettingsState {
 }
 
 impl SettingsState {
+    /// The (global, project) slots of a struct-backed free-text setting.
+    fn text_slots(&self, id: SettingId) -> (&Option<String>, &Option<String>) {
+        match id {
+            SettingId::HeadroomRemote => {
+                (&self.global.headroom_remote, &self.project.headroom_remote)
+            }
+            _ => (
+                &self.global.anthropic_api_url,
+                &self.project.anthropic_api_url,
+            ),
+        }
+    }
+
+    fn text_slots_mut(
+        &mut self,
+        id: SettingId,
+    ) -> (&mut Option<String>, &mut Option<String>) {
+        match id {
+            SettingId::HeadroomRemote => (
+                &mut self.global.headroom_remote,
+                &mut self.project.headroom_remote,
+            ),
+            _ => (
+                &mut self.global.anthropic_api_url,
+                &mut self.project.anthropic_api_url,
+            ),
+        }
+    }
+
     /// Where the given setting is currently stored (or `Off` when unset).
     fn scope(&self, id: SettingId) -> Scope {
         if let Some((key, _)) = env_knob(id) {
@@ -457,10 +490,11 @@ impl SettingsState {
                     Scope::Off
                 }
             }
-            SettingId::AnthropicApiUrl => {
-                if self.project.anthropic_api_url.is_some() {
+            SettingId::AnthropicApiUrl | SettingId::HeadroomRemote => {
+                let (global, project) = self.text_slots(id);
+                if project.is_some() {
                     Scope::Project
-                } else if self.global.anthropic_api_url.is_some() {
+                } else if global.is_some() {
                     Scope::Global
                 } else {
                     Scope::Off
@@ -591,26 +625,22 @@ impl SettingsState {
                     self.project.savings_profile = Some(base);
                 }
             },
-            SettingId::AnthropicApiUrl => match target {
-                Scope::Off => {
-                    self.global.anthropic_api_url = None;
-                    self.project.anthropic_api_url = None;
-                }
-                Scope::Global => {
-                    if self.global.anthropic_api_url.is_none() {
-                        self.global.anthropic_api_url = Some(String::new());
+            SettingId::AnthropicApiUrl | SettingId::HeadroomRemote => {
+                let (global, project) = self.text_slots_mut(id);
+                match target {
+                    Scope::Off => {
+                        *global = None;
+                        *project = None;
                     }
-                    self.project.anthropic_api_url = None;
+                    Scope::Global => {
+                        global.get_or_insert_with(String::new);
+                        *project = None;
+                    }
+                    Scope::Project => {
+                        *project = Some(global.clone().unwrap_or_default());
+                    }
                 }
-                Scope::Project => {
-                    let base = self
-                        .global
-                        .anthropic_api_url
-                        .clone()
-                        .unwrap_or_default();
-                    self.project.anthropic_api_url = Some(base);
-                }
-            },
+            }
             SettingId::HeadroomTargetRatio
             | SettingId::HeadroomBudget
             | SettingId::HeadroomLogMessages
@@ -801,11 +831,14 @@ impl SettingsState {
                 Scope::Global => self.global.savings_profile.as_deref(),
                 Scope::Project => self.project.savings_profile.as_deref(),
             },
-            SettingId::AnthropicApiUrl => match self.scope(id) {
-                Scope::Off => None,
-                Scope::Global => self.global.anthropic_api_url.as_deref(),
-                Scope::Project => self.project.anthropic_api_url.as_deref(),
-            },
+            SettingId::AnthropicApiUrl | SettingId::HeadroomRemote => {
+                let (global, project) = self.text_slots(id);
+                match self.scope(id) {
+                    Scope::Off => None,
+                    Scope::Global => global.as_deref(),
+                    Scope::Project => project.as_deref(),
+                }
+            }
             _ => None,
         }
     }
@@ -896,6 +929,15 @@ impl SettingsState {
                 _ => "Off — Headroom uses the default Anthropic API endpoint."
                     .to_string(),
             },
+            SettingId::HeadroomRemote => match self.current_value_display(id) {
+                Some("local") => "This project runs the Headroom proxy on this machine, overriding the global remote."
+                    .to_string(),
+                Some(d) if !d.trim().is_empty() => {
+                    format!("The Headroom proxy runs on {d}, reached over an SSH tunnel. Run `whetstone install-tools` to install it there.")
+                }
+                _ => "Off — the Headroom proxy runs on this machine. Set an ssh destination (user@host) to run it elsewhere; a project value of `local` overrides a global remote."
+                    .to_string(),
+            },
             SettingId::HeadroomTargetRatio => {
                 match self.current_value_display(id) {
                     Some(v) if !v.trim().is_empty() => format!(
@@ -976,14 +1018,14 @@ impl SettingsState {
             return;
         }
 
-        match self.scope(SettingId::AnthropicApiUrl) {
+        let scope = self.scope(id);
+        let (global, project) = self.text_slots_mut(id);
+        match scope {
             Scope::Global | Scope::Off => {
-                self.global.anthropic_api_url = value;
-                self.project.anthropic_api_url = None;
+                *global = value;
+                *project = None;
             }
-            Scope::Project => {
-                self.project.anthropic_api_url = value;
-            }
+            Scope::Project => *project = value,
         }
     }
 
@@ -1100,6 +1142,12 @@ fn normalize_saved(saved: &mut SavedState) {
     }
     if blank(&saved.project.anthropic_api_url) {
         saved.project.anthropic_api_url = None;
+    }
+    if blank(&saved.global.headroom_remote) {
+        saved.global.headroom_remote = None;
+    }
+    if blank(&saved.project.headroom_remote) {
+        saved.project.headroom_remote = None;
     }
     saved
         .global
@@ -1811,6 +1859,20 @@ mod tests {
         s.commit_edit();
         assert!(s.global.anthropic_api_url.is_none());
         assert_eq!(s.scope(SettingId::AnthropicApiUrl), Scope::Off);
+    }
+
+    #[test]
+    fn headroom_remote_edits_its_own_slot_not_the_api_url() {
+        let mut s = default_state();
+        s.selected = index_of(SettingId::HeadroomRemote);
+        s.editing = Some("me@box".into());
+        s.commit_edit();
+        assert_eq!(s.global.headroom_remote.as_deref(), Some("me@box"));
+        assert!(s.global.anthropic_api_url.is_none());
+        assert_eq!(s.scope(SettingId::HeadroomRemote), Scope::Global);
+
+        s.set_scope(SettingId::HeadroomRemote, Scope::Project);
+        assert_eq!(s.project.headroom_remote.as_deref(), Some("me@box"));
     }
 
     #[test]

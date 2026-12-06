@@ -64,6 +64,9 @@ struct DashboardState {
     tab: usize,
     last_refresh: Instant,
     status_msg: String,
+    /// Remote headroom version, fetched once: ssh on every refresh tick
+    /// would stall the TUI.
+    remote_headroom: Option<Option<String>>,
 }
 
 impl DashboardState {
@@ -74,6 +77,9 @@ impl DashboardState {
             last_refresh: Instant::now()
                 - Duration::from_secs(REFRESH_SECS + 1),
             status_msg: "Loading...".into(),
+            remote_headroom: crate::remote::configured().map(|dest| {
+                crate::remote::status(&dest).ok().and_then(|s| s.headroom)
+            }),
         };
         state.refresh();
         state
@@ -119,6 +125,16 @@ impl DashboardState {
                 latest: icm_latest,
             },
         ];
+        if let Some(installed) = &self.remote_headroom {
+            self.components.insert(
+                2,
+                ComponentInfo {
+                    name: "headroom (remote)",
+                    installed: installed.clone(),
+                    latest: self.components[1].latest.clone(),
+                },
+            );
+        }
         self.last_refresh = Instant::now();
         self.status_msg = "Ready".into();
     }

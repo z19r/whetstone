@@ -284,6 +284,21 @@ pub fn confirm(prompt: &str, default: bool) -> bool {
     result
 }
 
+/// Ask for one line of free text. Empty when non-interactive.
+pub fn input(prompt: &str) -> String {
+    if !is_interactive() {
+        return String::new();
+    }
+
+    let _pause = pause_wizard();
+
+    eprint!("{prompt} ");
+    let _ = io::stderr().flush();
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+    line.trim().to_string()
+}
+
 pub fn select<T: std::fmt::Display>(
     prompt: &str,
     items: &[T],

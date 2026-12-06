@@ -96,24 +96,25 @@ fn apply_enable_tool_search(on: bool) {
 pub fn wrap_claude(args: &[String], memory_flag: bool) -> ! {
     set_proxy_env();
 
-    let resolved = resolved_settings();
-    apply_anthropic_api_url(resolved.anthropic_api_url.as_deref());
-    apply_savings_profile(resolved.savings_profile.as_deref());
+    let (resolved, spec) = prepare_session(memory_flag);
     apply_enable_tool_search(resolved.enable_tool_search);
 
     // Drain any stray `.headroom` store this project accumulated before memory
-    // was pinned to the global root. Idempotent no-op once clean.
-    crate::memory_consolidate::auto_consolidate_cwd();
-
-    let hr_plan = headroom_env_plan();
-    warn_ignored_headroom_env(&hr_plan.ignored);
-    for (key, value) in &hr_plan.apply {
-        env::set_var(key, value);
+    // was pinned to the global root. Idempotent no-op once clean. A remote
+    // proxy keeps memory on its own host, so there is nothing local to drain.
+    if spec.remote.is_none() {
+        crate::memory_consolidate::auto_consolidate_cwd();
     }
 
-    let want_memory = memory_flag || resolved.headroom_memory;
-    let spec = build_proxy_spec(&resolved, &hr_plan, want_memory);
+    let want_memory = spec.memory;
     let selected = select_proxy_port(&spec);
+    // An unreachable remote must not block a launch (think: laptop offline),
+    // so it takes the same soft fallback as a failed local spawn.
+    if selected.is_none() && spec.remote.is_some() {
+        eprintln!(
+            "[WARN] whetstone: using a local headroom proxy for this session"
+        );
+    }
     if let Some(port) = selected {
         env::set_var("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{port}"));
     }
@@ -153,6 +154,42 @@ pub fn wrap_claude(args: &[String], memory_flag: bool) -> ! {
     exec("headroom", &cmd_args);
 }
 
+/// Export the resolved launch environment (upstream URL, savings profile,
+/// `HEADROOM_*` plan) and describe the proxy this session needs. Shared by
+/// the launch path and by the commands that must find the same proxy
+/// (`doctor`, `stats`).
+fn prepare_session(
+    memory_flag: bool,
+) -> (
+    crate::config::ResolvedSettings,
+    crate::proxy_registry::ProxySpec,
+) {
+    let resolved = resolved_settings();
+    apply_anthropic_api_url(resolved.anthropic_api_url.as_deref());
+    apply_savings_profile(resolved.savings_profile.as_deref());
+
+    let hr_plan = headroom_env_plan();
+    warn_ignored_headroom_env(&hr_plan.ignored);
+    for (key, value) in &hr_plan.apply {
+        env::set_var(key, value);
+    }
+
+    let want_memory = memory_flag || resolved.headroom_memory;
+    let spec = build_proxy_spec(&resolved, &hr_plan, want_memory);
+    (resolved, spec)
+}
+
+/// The proxy spec a plain launch from this directory would use.
+pub(crate) fn session_proxy_spec() -> crate::proxy_registry::ProxySpec {
+    prepare_session(false).1
+}
+
+/// The local port of this directory's proxy, bringing it (or its tunnel) up
+/// if needed.
+pub(crate) fn session_proxy_port() -> Option<u16> {
+    select_proxy_port(&session_proxy_spec())
+}
+
 /// Testable core: assemble a `ProxySpec` from resolved inputs + the apply set.
 fn build_proxy_spec_from(
     savings_profile: String,
@@ -160,6 +197,7 @@ fn build_proxy_spec_from(
     memory: bool,
     anthropic_api_url: Option<String>,
     apply: &[(String, String)],
+    remote: Option<String>,
 ) -> crate::proxy_registry::ProxySpec {
     let env = apply
         .iter()
@@ -172,6 +210,7 @@ fn build_proxy_spec_from(
         memory,
         anthropic_api_url: anthropic_api_url.filter(|s| !s.trim().is_empty()),
         env,
+        remote,
     }
 }
 
@@ -188,6 +227,7 @@ fn build_proxy_spec(
         memory,
         env::var(ANTHROPIC_TARGET_API_URL).ok(),
         &hr_plan.apply,
+        resolved.headroom_remote.clone(),
     )
 }
 
@@ -207,10 +247,20 @@ fn select_proxy_port(spec: &crate::proxy_registry::ProxySpec) -> Option<u16> {
     .ok()?;
 
     let mut registry = reg::Registry::load(&path);
+    // A tunnel whose far end died still holds its local port and its ssh
+    // process; reap it here, since `resolve` only forgets the entry.
+    for entry in &registry.entries {
+        if entry.remote.is_some() && !probe_port(entry.port) {
+            kill_pid(entry.pid);
+        }
+    }
     let probe = |p: u16| probe_port(p);
     let port_free = |p: u16| free_port_is_bindable(p);
     let free = || free_port();
-    let spawn = |p: u16| spawn_proxy_ready(p, spec.memory);
+    let spawn = |p: u16| match &spec.remote {
+        Some(dest) => spawn_remote_tunnel(dest, spec, p),
+        None => spawn_proxy_ready(p, spec.memory),
+    };
     let deps = reg::ResolveDeps {
         probe: &probe,
         port_free: &port_free,
@@ -235,7 +285,7 @@ fn free_port_is_bindable(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-fn resolved_settings() -> crate::config::ResolvedSettings {
+pub(crate) fn resolved_settings() -> crate::config::ResolvedSettings {
     let global = crate::config::GlobalSettings::load().unwrap_or_default();
     let cwd = env::current_dir().ok();
     let project = cwd
@@ -312,16 +362,55 @@ fn probe_proxy() -> bool {
 /// we return the spawned pid), else `None`.
 fn spawn_proxy_ready(port: u16, memory: bool) -> Option<u32> {
     let pid = spawn_proxy_detached_pid(&port.to_string(), memory)?;
-    let deadline = Instant::now() + PROXY_READY_TIMEOUT;
-    while Instant::now() < deadline {
-        if probe_port(port) {
-            return Some(pid);
-        }
-        std::thread::sleep(PROXY_POLL_INTERVAL);
+    if wait_for_port(port) {
+        return Some(pid);
     }
     eprintln!(
         "[WARN] whetstone: proxy on 127.0.0.1:{port} did not respond in time"
     );
+    None
+}
+
+/// Best-effort SIGTERM; the pid may already be gone, so stay quiet.
+fn kill_pid(pid: u32) {
+    let _ = Command::new("kill")
+        .arg(pid.to_string())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+fn wait_for_port(port: u16) -> bool {
+    let deadline = Instant::now() + PROXY_READY_TIMEOUT;
+    while Instant::now() < deadline {
+        if probe_port(port) {
+            return true;
+        }
+        std::thread::sleep(PROXY_POLL_INTERVAL);
+    }
+    false
+}
+
+/// Remote counterpart of [`spawn_proxy_ready`]: make sure the proxy for
+/// `spec` runs on `dest`, then tunnel local `port` to it. Returns the ssh
+/// tunnel's pid, or `None` (after saying why) when the host can't serve.
+fn spawn_remote_tunnel(
+    dest: &str,
+    spec: &crate::proxy_registry::ProxySpec,
+    port: u16,
+) -> Option<u32> {
+    let remote_port = match crate::remote::ensure_proxy(dest, spec) {
+        Ok(remote_port) => remote_port,
+        Err(e) => {
+            eprintln!("[WARN] whetstone: remote headroom unavailable ({e:#})");
+            return None;
+        }
+    };
+    let pid = crate::remote::open_tunnel(dest, port, remote_port)?;
+    if wait_for_port(port) {
+        return Some(pid);
+    }
+    kill_pid(pid);
+    eprintln!("[WARN] whetstone: ssh tunnel to {dest} did not come up");
     None
 }
 
@@ -707,6 +796,15 @@ fn user_set_permission_mode(args: &[String]) -> bool {
 pub fn wrap_proxy(args: &[String], memory: bool) -> ! {
     set_proxy_env();
 
+    // An explicit `whetstone proxy` asks for a foreground proxy here; say so
+    // when sessions in this project would use a different machine.
+    if let Some(dest) = resolved_settings().headroom_remote {
+        eprintln!(
+            "[WARN] whetstone: this project uses a remote headroom ({dest}); \
+             `whetstone proxy` still starts a local one"
+        );
+    }
+
     // A standalone `whetstone proxy` launches Headroom directly, so it gets
     // the same opinionated defaults + `headroom_env` overrides as the bare
     // `whetstone` / `whetstone claude` paths. exec inherits process env.
@@ -778,6 +876,7 @@ mod tests {
             permission_mode: None,
             savings_profile: None,
             enable_tool_search: false,
+            headroom_remote: None,
             headroom_env: std::collections::BTreeMap::new(),
         };
         let plan = headroom_env_plan_for(
@@ -802,6 +901,7 @@ mod tests {
             permission_mode: None,
             savings_profile: None,
             enable_tool_search: false,
+            headroom_remote: None,
             headroom_env: std::collections::BTreeMap::new(),
         };
         let plan = headroom_env_plan_for(
@@ -834,7 +934,9 @@ mod tests {
             true, // memory
             Some("https://up.test".to_string()),
             &apply,
+            Some("me@box".to_string()),
         );
+        assert_eq!(spec.remote.as_deref(), Some("me@box"));
         assert_eq!(spec.savings_profile, "agent-90");
         assert!(spec.telemetry);
         assert!(spec.memory);

@@ -157,9 +157,43 @@ fn check_dependencies(
         report.push(&label, status);
     }
 
-    if headroom_ok {
-        check_proxy_starts(report, mode);
+    match crate::remote::configured() {
+        Some(dest) => check_remote(report, mode, extras, &dest),
+        // A remote project only starts a local proxy as a fallback, so the
+        // local smoke test would test the wrong machine.
+        None if headroom_ok => check_proxy_starts(report, mode),
+        None => {}
     }
+}
+
+/// Remote counterpart of the dependency + startup checks: can we log in, is
+/// headroom installed there with the proxy extra, and does a proxy with this
+/// project's config actually start on that machine?
+fn check_remote(
+    report: &mut DoctorReport,
+    mode: RepairMode,
+    extras: &str,
+    dest: &str,
+) {
+    let label = format!("headroom remote ({dest})");
+    let (version, installed) =
+        match tools::repair_remote(dest, mode, false, extras) {
+            Ok(found) => found,
+            Err(e) => {
+                report.push(&label, Status::Warning(format!("{e:#}")));
+                return;
+            }
+        };
+
+    let spec = wrapper::session_proxy_spec();
+    let status = match crate::remote::check_proxy_starts(dest, &spec) {
+        Err(e) => Status::Warning(format!("proxy does not start: {e:#}")),
+        Ok(()) if installed => {
+            Status::Normalized(format!("installed headroom {version}"))
+        }
+        Ok(()) => Status::Ok,
+    };
+    report.push(&format!("{label} {version}"), status);
 }
 
 /// The check the earlier ones can't make: does headroom actually *run*?

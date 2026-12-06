@@ -45,6 +45,16 @@ pub fn run_global() -> Result<()> {
     remove_bins();
     remove_proxies();
 
+    let remote = crate::remote::configured();
+    if let Some(dest) = &remote {
+        if ui::confirm(&format!("Stop Headroom proxies on {dest}?"), false) {
+            match crate::remote::stop_proxies(dest) {
+                Ok(n) => ui::ok(&format!("stopped {n} proxies on {dest}")),
+                Err(e) => ui::warn(&format!("could not stop them: {e:#}")),
+            }
+        }
+    }
+
     if ui::confirm("Remove RTK (global)?", false) {
         remove_rtk();
     } else {
@@ -53,6 +63,15 @@ pub fn run_global() -> Result<()> {
 
     if ui::confirm("Remove Headroom package?", false) {
         remove_headroom();
+        if let Some(dest) = &remote {
+            if ui::confirm(&format!("Also remove Headroom from {dest}?"), false)
+            {
+                match crate::remote::uninstall(dest) {
+                    Ok(()) => ui::ok(&format!("removed headroom from {dest}")),
+                    Err(e) => ui::warn(&format!("could not remove it: {e:#}")),
+                }
+            }
+        }
     } else {
         ui::warn("skipped Headroom removal");
     }

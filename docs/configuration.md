@@ -54,6 +54,7 @@ taking precedence over global ones.
 | API Model | Default model injected into `headroom wrap claude` (otherwise: newest Opus, else `claude-opus-5-5`). A pin that Anthropic's models list has retired or superseded draws a `[WARN]` line at launch naming the model, the file it lives in, and what to move to |
 | Edit Mode | Claude Code `--permission-mode` injected into `headroom wrap claude` — one of `acceptEdits`, `default`, `plan`, `bypassPermissions`. When **Off**, no flag is injected and Claude Code uses its own default. An explicit `--permission-mode` on the command line always wins |
 | Anthropic API URL | Custom upstream Anthropic API URL for the Headroom proxy (exported as `ANTHROPIC_TARGET_API_URL`) |
+| Headroom Remote | SSH destination of a machine that runs the Headroom proxy (`headroom_remote`); reached over an SSH tunnel. A project value of `local` overrides a global remote. See [Remote Headroom](cli-reference.md#remote-headroom) |
 
 Values persist to:
 

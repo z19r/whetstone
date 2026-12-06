@@ -29,6 +29,16 @@ pub enum Command {
         /// comma-separated like "proxy,code"
         #[arg(long, default_value = "all")]
         headroom_extras: String,
+
+        /// Run the Headroom proxy on another machine, reached over SSH
+        /// (user@host, an ssh-config alias, or ssh://user@host:port).
+        /// Saved for this project; skips the interactive question
+        #[arg(long, value_name = "SSH_DEST")]
+        headroom_remote: Option<String>,
+
+        /// With --headroom-remote: install Headroom on that machine too
+        #[arg(long, requires = "headroom_remote")]
+        remote_install: bool,
     },
 
     /// Deprecated: use `project uninstall` or `global uninstall`

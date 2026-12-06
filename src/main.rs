@@ -16,6 +16,7 @@ mod model_update;
 mod preflight;
 mod proxy_registry;
 mod release;
+mod remote;
 mod rtk;
 mod settings;
 mod setup;
@@ -106,7 +107,9 @@ fn maybe_offer_setup() -> bool {
                 return true;
             }
 
-            if let Err(e) = setup::run(false, "all") {
+            if let Err(e) =
+                setup::run(false, "all", &setup::RemoteArg::default())
+            {
                 ui::fail(&format!("{e:#}"));
             }
             false
@@ -132,8 +135,14 @@ fn main() {
             Command::Setup {
                 full,
                 headroom_extras,
+                headroom_remote,
+                remote_install,
             } => {
-                if let Err(e) = setup::run(full, &headroom_extras) {
+                let remote = setup::RemoteArg {
+                    dest: headroom_remote,
+                    install: remote_install,
+                };
+                if let Err(e) = setup::run(full, &headroom_extras, &remote) {
                     ui::fail(&format!("{e:#}"));
                 }
             }
