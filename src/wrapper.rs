@@ -746,6 +746,20 @@ fn build_claude_args(
         }
     }
 
+    // Claude Code ranks settings files above the process env, so a stale
+    // `env.ANTHROPIC_BASE_URL` (e.g. left in `.claude/settings.local.json` by
+    // `headroom init`) silently routes past the proxy whetstone picked — a
+    // remote tunnel included. `--settings` outranks every file but managed
+    // policy. A user's own `--settings` wins, like `--model`.
+    if let Some(port) = proxy_port {
+        if !user_set_settings(args) {
+            cmd_args.push("--settings".into());
+            cmd_args.push(format!(
+                r#"{{"env":{{"ANTHROPIC_BASE_URL":"http://127.0.0.1:{port}"}}}}"#
+            ));
+        }
+    }
+
     cmd_args.extend_from_slice(args);
     cmd_args
 }
@@ -754,6 +768,12 @@ fn build_claude_args(
 fn user_set_model(args: &[String]) -> bool {
     args.iter()
         .any(|a| a == "--model" || a.starts_with("--model="))
+}
+
+// Whether the user passed their own `--settings` on the command line.
+fn user_set_settings(args: &[String]) -> bool {
+    args.iter()
+        .any(|a| a == "--settings" || a.starts_with("--settings="))
 }
 
 // Whether the user passed an explicit `--permission-mode` on the command line.
@@ -1430,6 +1450,23 @@ mod tests {
         let idx = args.iter().position(|a| a == "--port").expect("--port");
         assert_eq!(args[idx + 1], "42111");
         assert_eq!(&args[0..2], &["wrap".to_string(), "claude".to_string()]);
+        // Settings files outrank env, so the port is pinned via --settings too.
+        let idx = args
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("--settings");
+        assert_eq!(
+            args[idx + 1],
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:42111"}}"#
+        );
+    }
+
+    #[test]
+    fn build_claude_args_keeps_users_own_settings() {
+        let user = strings(&["--settings", "/tmp/mine.json"]);
+        let args =
+            build_claude_args(&user, Some(42111), false, DEFAULT_MODEL, None);
+        assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1);
     }
 
     #[test]
@@ -1437,6 +1474,7 @@ mod tests {
         let args = build_claude_args(&[], None, false, DEFAULT_MODEL, None);
         assert!(!args.contains(&"--no-proxy".to_string()));
         assert!(!args.contains(&"--port".to_string()));
+        assert!(!args.contains(&"--settings".to_string()));
     }
 
     // headroom 0.34.0 removed `--no-rtk`; emitting it aborts the launch with
