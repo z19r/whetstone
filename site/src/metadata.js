@@ -2,8 +2,8 @@
 window.WHETSTONE_META = {
   releaseDate: "2026-12-06",
   releaseDateHuman: "DEC 06 2026",
-  sha: "fac0ad5",
-  tagline: "launch modal + background desktop notifier for updates (#153)",
+  sha: "a397c8b",
+  tagline: "run the headroom proxy on another machine over ssh (#159)",
   assets: { commands: 2 },
   modules: [
     { id: "headroom", label: "HEADROOM PROXY", sub: "Context compression" },
