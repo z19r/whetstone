@@ -4,6 +4,12 @@ All notable changes to whetstone will be documented in this file.
 
 ## [Unreleased]
 
+## [3.19.1] - 2026-12-06
+
+### Fixed
+
+- pin ANTHROPIC_BASE_URL via --settings so stale settings files can't bypass the proxy (#162)
+
 ## [3.19.0] - 2026-12-06
 
 ### Added

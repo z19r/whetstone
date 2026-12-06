@@ -2,6 +2,18 @@
 // Source of truth: repo-root CHANGELOG.md.
 window.WHETSTONE_CHANGELOG = [
   {
+    "ver": "3.19.1",
+    "date": "2026-12-06",
+    "sections": [
+      {
+        "name": "fixed",
+        "bullets": [
+          "pin ANTHROPIC_BASE_URL via --settings so stale settings files can't bypass the proxy (#162)"
+        ]
+      }
+    ]
+  },
+  {
     "ver": "3.19.0",
     "date": "2026-12-06",
     "sections": [
@@ -151,34 +163,6 @@ window.WHETSTONE_CHANGELOG = [
         "name": "fixed",
         "bullets": [
           "re-release of v3.15.0 (release workflow fix)"
-        ]
-      }
-    ]
-  },
-  {
-    "ver": "3.15.0",
-    "date": "2026-09-17",
-    "sections": [
-      {
-        "name": "added",
-        "bullets": [
-          "add Tool Search toggle and Headroom rollout/shaper knobs (#97)"
-        ]
-      },
-      {
-        "name": "fixed",
-        "bullets": [
-          "add scroll support and update model defaults to Opus (#125)",
-          "correctly update mise-managed Claude Code installs (#98)"
-        ]
-      },
-      {
-        "name": "changed",
-        "bullets": [
-          "bump ureq from 3.4.1 to 3.4.2 (#124)",
-          "bump ureq from 2.12.1 to 3.4.1 (#119)",
-          "bump dirs from 6.0.0 to 7.0.0 (#118)",
-          "bump serde_json from 1.0.149 to 1.0.151 (#116)"
         ]
       }
     ]
