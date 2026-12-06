@@ -19,7 +19,6 @@
 | `whetstone update [--full]` | Check for newer release; `--full` force-refreshes Headroom/RTK and bundled assets |
 | `whetstone release patch\|minor\|major\|set X.Y.Z` | Verify, bump version, and open a release PR |
 | `whetstone release-publish ...` | **Deprecated** — use `whetstone release` |
-| `whetstone db <subcommand>` | Session database operations (init / add-session / add-insight / search / get-sessions / get-insights / stats) |
 | `whetstone memory consolidate [--dry-run]` | Drain a stray project-local `.headroom` store into the global `~/.headroom` root (fixes cross-project memory litter) |
 | `whetstone changelog-sync [--input F] [--output F] [--limit N]` | Regenerate `site/src/changelog.js` from `CHANGELOG.md` (maintainer tooling) |
 
@@ -104,8 +103,8 @@ whetstone setup --headroom-remote me@big-box --remote-install   # non-interactiv
   Existing local memory is not copied over.
 
 Limits: `HEADROOM_*` variables exported in your shell reach a local proxy but
-are not forwarded to a remote one (use `headroom_env` instead). Remote proxies
-are not stopped when idle; `whetstone update` leaves running ones on the old
+are not forwarded to a remote one (use `headroom_env` instead). Unlike local
+proxies, remote ones are not stopped when idle; `whetstone update` leaves running ones on the old
 version, and `whetstone install-tools --force` or `whetstone global uninstall`
 stops them.
 

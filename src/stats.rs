@@ -7,15 +7,8 @@ use ratatui::{
 };
 use serde::Deserialize;
 use std::io;
-use std::process::{Child, Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use crate::ui;
-
-const LOCAL_PORT: u16 = crate::proxy_registry::ANCHOR_PORT;
-const PROXY_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
-const PROXY_POLL_INTERVAL: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Deserialize)]
 struct HeadroomStats {
@@ -167,89 +160,17 @@ fn section_header(title: &str) -> Line<'_> {
     ])
 }
 
-fn proxy_is_running() -> bool {
-    ureq::get(format!("http://127.0.0.1:{LOCAL_PORT}/health"))
-        .config()
-        .timeout_global(Some(Duration::from_secs(2)))
-        .build()
-        .call()
-        .is_ok()
-}
-
-fn start_temporary_proxy() -> Option<Child> {
-    Command::new("headroom")
-        .args(["proxy", "--port", "8787"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()
-}
-
-fn wait_for_proxy_healthy() -> bool {
-    let start = Instant::now();
-    while start.elapsed() < PROXY_STARTUP_TIMEOUT {
-        if proxy_is_running() {
-            return true;
-        }
-        thread::sleep(PROXY_POLL_INTERVAL);
-    }
-    false
-}
-
-struct TempProxy {
-    child: Child,
-}
-
-impl TempProxy {
-    fn start() -> Option<Self> {
-        ui::info("starting headroom proxy temporarily for stats…");
-        let child = start_temporary_proxy()?;
-        if wait_for_proxy_healthy() {
-            Some(Self { child })
-        } else {
-            let mut child = child;
-            let _ = child.kill();
-            let _ = child.wait();
-            None
-        }
-    }
-}
-
-impl Drop for TempProxy {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 pub fn run() -> Result<()> {
-    // A remote project's numbers live on the remote proxy: read them through
-    // the same tunnel a session would use instead of starting a local proxy.
-    let remote_port = match crate::remote::configured() {
-        Some(dest) => match crate::wrapper::session_proxy_port() {
-            Some(port) => Some(port),
-            None => {
-                ui::warn(&format!("could not reach headroom on {dest}"));
-                return Ok(());
-            }
-        },
-        None => None,
+    // Every config has its own proxy on its own port, so ask for the one a
+    // session started here would use (starting it, or its tunnel, if needed)
+    // rather than assuming whatever answers on the anchor port is ours.
+    let Some(port) = crate::wrapper::session_proxy_port() else {
+        ui::warn("headroom proxy is not running and could not be started");
+        eprintln!("  check it with: whetstone doctor");
+        return Ok(());
     };
 
-    let _temp_proxy = if remote_port.is_some() || proxy_is_running() {
-        None
-    } else {
-        match TempProxy::start() {
-            Some(tp) => Some(tp),
-            None => {
-                ui::warn("headroom proxy not running and failed to start temporarily");
-                eprintln!("  start it with: whetstone proxy");
-                return Ok(());
-            }
-        }
-    };
-
-    let stats = match fetch_stats(remote_port.unwrap_or(LOCAL_PORT)) {
+    let stats = match fetch_stats(port) {
         Ok(s) => s,
         Err(e) => {
             ui::warn(&format!("failed to fetch stats: {e:#}"));

@@ -21,8 +21,13 @@ const SSH_OPTS: [&str; 4] = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
 
 // Non-interactive ssh skips the login profile, so uv's tool dir is not on
 // PATH unless we put it there.
-const PREAMBLE: &str =
-    "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH\n";
+//
+// `ours` guards every kill: pid files outlive a reboot of the remote, and by
+// then the pid may belong to something else. If `ps` can't tell, we don't
+// kill.
+const PREAMBLE: &str = r#"PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; export PATH
+ours() { ps -p "$1" -o args= 2>/dev/null | grep -q 'headroom'; }
+"#;
 
 /// Remote state dir, one `<fingerprint>.{port,pid,log}` triple per proxy.
 const STATE_DIR: &str = "$HOME/.whetstone/proxies";
@@ -160,7 +165,7 @@ headroom proxy --help >/dev/null 2>&1 && echo proxy=1
 command -v curl >/dev/null 2>&1 && echo curl=1
 n=0
 for p in "$HOME"/.whetstone/proxies/*.pid; do
-  [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null && n=$((n+1))
+  [ -f "$p" ] && ours "$(cat "$p")" && n=$((n+1))
 done
 echo "proxies=$n"
 "#;
@@ -213,7 +218,7 @@ pub fn stop_proxies(dest: &str) -> Result<usize> {
     let script = format!(
         r#"d="{STATE_DIR}"; n=0
 for p in "$d"/*.pid; do
-  [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null && n=$((n+1))
+  [ -f "$p" ] && ours "$(cat "$p")" && kill "$(cat "$p")" 2>/dev/null && n=$((n+1))
 done
 rm -f "$d"/*.pid "$d"/*.port
 echo "$n"
@@ -262,6 +267,10 @@ fn base_port(id: &str) -> u16 {
     20_000 + (hash % 20_000) as u16
 }
 
+// shortcut: remote proxies are not idle-reaped the way local ones are (the
+// local registry can't see other clients' sessions); they stop on
+// `install-tools --force`, `global uninstall`, or a remote reboot. Track
+// sessions in the remote state dir if they pile up.
 /// Reuse-or-spawn script: prints the remote port of a healthy proxy for
 /// `id`, starting one if needed.
 // shortcut: serialized per client by the local registry lock only; two
@@ -290,7 +299,7 @@ healthy() {{ curl -sf -m 2 "http://127.0.0.1:$1/health" >/dev/null 2>&1; }}
 if [ -f "$f.port" ] && healthy "$(cat "$f.port")"; then cat "$f.port"; exit 0; fi
 command -v curl >/dev/null 2>&1 || {{ echo "curl is not installed on this host" >&2; exit 3; }}
 command -v headroom >/dev/null 2>&1 || {{ echo "headroom is not installed on this host (run: whetstone install-tools)" >&2; exit 3; }}
-[ -f "$f.pid" ] && kill "$(cat "$f.pid")" 2>/dev/null
+[ -f "$f.pid" ] && ours "$(cat "$f.pid")" && kill "$(cat "$f.pid")" 2>/dev/null
 port={base}; i=0
 while [ $i -lt 50 ]; do
   curl -s -m 1 -o /dev/null "http://127.0.0.1:$port/"; [ $? -eq 7 ] && break
@@ -334,7 +343,7 @@ pub fn check_proxy_starts(dest: &str, spec: &ProxySpec) -> Result<()> {
     const ID: &str = "doctor";
     let started = ensure_proxy_as(dest, ID, spec).map(|_| ());
     let cleanup = format!(
-        "f=\"{STATE_DIR}\"/{ID}; [ -f \"$f.pid\" ] && kill \"$(cat \"$f.pid\")\" 2>/dev/null; rm -f \"$f\".*\n"
+        "f=\"{STATE_DIR}\"/{ID}; [ -f \"$f.pid\" ] && ours \"$(cat \"$f.pid\")\" && kill \"$(cat \"$f.pid\")\" 2>/dev/null; rm -f \"$f\".*\n"
     );
     let _ = run_script(dest, &cleanup);
     started

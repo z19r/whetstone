@@ -76,7 +76,16 @@ pub fn run_global() -> Result<()> {
         ui::warn("skipped Headroom removal");
     }
 
-    ui::warn("review shell rc files and remove ANTHROPIC_BASE_URL if unwanted");
+    match crate::shell::unset_anthropic_base_url(crate::setup::DEFAULT_PROXY) {
+        Ok(true) => {
+            ui::ok("removed ANTHROPIC_BASE_URL from your shell profile")
+        }
+        Ok(false) => {}
+        Err(e) => ui::warn(&format!(
+            "could not edit your shell profile ({e:#}) — remove the \
+             ANTHROPIC_BASE_URL line by hand"
+        )),
+    }
     ui::info("restore ~/.claude/settings.json from .bak.* backups if needed");
     ui::ok("whetstone global uninstall finished");
     Ok(())
@@ -155,11 +164,8 @@ fn remove_proxies() {
         return;
     }
     ui::info("stopping whetstone-spawned Headroom proxies...");
-    reg::kill_all(&registry, |pid| {
-        let _ = std::process::Command::new("kill")
-            .arg(pid.to_string())
-            .status();
-    });
+    // Pid-checked: after a reboot these pids may belong to something else.
+    registry.entries.iter().for_each(reg::kill_entry);
     let _ = fs::remove_file(&path);
     let _ = fs::remove_file(path.with_extension("lock"));
     ui::ok("stopped registered proxies and removed the registry");

@@ -3,7 +3,6 @@ mod claude_code;
 mod cli;
 mod config;
 mod dashboard;
-mod db;
 mod doctor;
 mod headroom;
 mod headroom_env;
@@ -269,11 +268,6 @@ fn main() {
             Command::Stats => {
                 if let Err(e) = stats::run() {
                     ui::fail(&format!("{e:#}"));
-                }
-            }
-            Command::Db { action } => {
-                if let Err(e) = db::dispatch(action) {
-                    ui::fail(&e.to_string());
                 }
             }
             Command::Memory { action } => match action {

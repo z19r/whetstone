@@ -8,8 +8,8 @@ use clap::{Parser, Subcommand};
 )]
 pub struct Cli {
     /// Enable Headroom persistent cross-session memory for this run.
-    /// Passes `--memory` to the proxy whetstone manages. If a proxy is
-    /// already running without memory, whetstone prompts before replacing it.
+    /// Passes `--memory` to the proxy whetstone manages; a session with
+    /// memory gets its own proxy, separate from one without.
     #[arg(long, global = true)]
     pub memory: bool,
 
@@ -169,12 +169,6 @@ pub enum Command {
     /// Show token savings across all whetstone components
     Stats,
 
-    /// Session database operations
-    Db {
-        #[command(subcommand)]
-        action: DbCommand,
-    },
-
     /// Headroom persistent-memory maintenance
     Memory {
         #[command(subcommand)]
@@ -212,56 +206,4 @@ pub enum ReleaseAction {
     Minor,
     Major,
     Set { version: String },
-}
-
-#[derive(Subcommand)]
-pub enum DbCommand {
-    /// Initialize or re-apply schema
-    Init,
-
-    /// Add a session diary entry (JSON argument)
-    AddSession { json: String },
-
-    /// Add an insight/decision (JSON argument)
-    AddInsight { json: String },
-
-    /// Full-text search across tables
-    Search {
-        query: String,
-        #[arg(long)]
-        project: Option<String>,
-        #[arg(long, default_value_t = 10)]
-        limit: usize,
-    },
-
-    /// Get recent sessions for a project
-    GetSessions {
-        project: String,
-        #[arg(long, default_value_t = 5)]
-        limit: usize,
-    },
-
-    /// Get insights for a project
-    GetInsights { project: String },
-
-    /// Get project context
-    GetContext { project: String },
-
-    /// Upsert project context (JSON argument)
-    SetContext { json: String },
-
-    /// Add a task to a project plan (JSON argument)
-    AddPlanTask { json: String },
-
-    /// Get all plan tasks for a project
-    GetPlan { project: String },
-
-    /// Update a plan task status (JSON argument)
-    UpdateTask { json: String },
-
-    /// Export project memory as markdown
-    ExportMd { project: String },
-
-    /// Show database statistics
-    Stats,
 }
