@@ -18,7 +18,7 @@ use std::process::Command;
 
 use crate::config::{ToolVersions, WhetstoneManifest};
 use crate::memory::MemoryProvider;
-use crate::{claude_code, headroom, icm, integrations, rtk, ui};
+use crate::{claude_code, headroom, icm, integrations, remote, rtk, ui};
 
 /// A dependency whetstone installs and is therefore responsible for repairing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,6 +309,43 @@ fn repair_one(tool: Tool, mode: RepairMode, extras: &str) -> ToolOutcome {
     }
 }
 
+/// Check the headroom install on a remote host and, as `mode` allows, put it
+/// right. `force` reinstalls even a healthy one. Returns the remote version
+/// and whether an install ran; the error says what is wrong.
+pub fn repair_remote(
+    dest: &str,
+    mode: RepairMode,
+    force: bool,
+    extras: &str,
+) -> Result<(String, bool)> {
+    let status = remote::status(dest).context("unreachable over ssh")?;
+    let problem = status.problem();
+    if let (None, false, Some(version)) = (&problem, force, &status.headroom) {
+        return Ok((version.clone(), false));
+    }
+
+    let reason = problem.unwrap_or_else(|| "forcing reinstall".into());
+    let may_install = match mode.effective() {
+        RepairMode::Report => false,
+        RepairMode::Force => true,
+        RepairMode::Prompt => ui::confirm(
+            &format!("{dest}: {reason} — install headroom there now?"),
+            true,
+        ),
+    };
+    if !may_install {
+        bail!("{reason} — run `whetstone install-tools` to install it");
+    }
+
+    ui::info(&format!("installing headroom on {dest} ({reason})"));
+    remote::install(dest, extras)?;
+    let status = remote::status(dest)?;
+    if let Some(problem) = status.problem() {
+        bail!("install completed but {problem}");
+    }
+    Ok((status.headroom.unwrap_or_default(), true))
+}
+
 /// Print a repair pass in the same shape as the rest of whetstone's output.
 pub fn print_reports(reports: &[ToolReport]) {
     for report in reports {
@@ -543,6 +580,24 @@ pub fn run_install_tools(force: bool, extras: &str) -> Result<()> {
     }
 
     print_reports(&reports);
+
+    // The doctor pass below reports the remote's state either way; this is
+    // only the part that changes it.
+    if let Some(dest) = remote::configured() {
+        if let Ok((_, true)) = repair_remote(&dest, mode, force, extras) {
+            // `--force` is the one explicit "restart everything" there is:
+            // proxies still running the old install are stopped so the next
+            // launch starts the new one.
+            if force {
+                match remote::stop_proxies(&dest) {
+                    Ok(n) if n > 0 => ui::info(&format!(
+                        "stopped {n} proxies on {dest} running the old install"
+                    )),
+                    _ => {}
+                }
+            }
+        }
+    }
 
     // Keep whetstone itself reachable — a wiped ~/.local/bin takes the
     // symlink with it.

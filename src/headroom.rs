@@ -35,7 +35,7 @@ pub fn resolve_extras(input: &str) -> String {
     }
 }
 
-fn package_spec(extras: &str) -> String {
+pub(crate) fn package_spec(extras: &str) -> String {
     let resolved = resolve_extras(extras);
     if resolved.is_empty() {
         "headroom-ai".to_string()

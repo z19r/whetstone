@@ -14,7 +14,12 @@ use crate::{headroom, preflight, rtk, setup, shell, ui, version};
 
 const TOTAL_STEPS: usize = 7;
 
-pub fn run(full: bool, headroom_extras: &str, migrated: bool) -> Result<()> {
+pub fn run(
+    full: bool,
+    headroom_extras: &str,
+    migrated: bool,
+    remote: &setup::RemoteArg,
+) -> Result<()> {
     welcome_screen()?;
 
     ui::enter_wizard();
@@ -35,6 +40,8 @@ pub fn run(full: bool, headroom_extras: &str, migrated: bool) -> Result<()> {
 
     ui::wizard_step(2, TOTAL_STEPS, "Headroom");
     headroom::install(headroom_extras, full)?;
+    let project_remote =
+        setup::configure_headroom_location(remote, headroom_extras, full)?;
 
     ui::wizard_step(3, TOTAL_STEPS, "RTK");
     rtk::install(full)?;
@@ -57,8 +64,9 @@ pub fn run(full: bool, headroom_extras: &str, migrated: bool) -> Result<()> {
 
     if provider != MemoryProvider::Skip {
         ui::wizard_step(7, TOTAL_STEPS, "Integrations & manifest");
-        setup::complete_setup(provider, &assets, full)?;
+        setup::complete_setup(provider, &assets, full, project_remote)?;
     } else {
+        setup::save_remote_globally(project_remote);
         ui::info("skipped memory provider, skills, integrations, manifest");
     }
 

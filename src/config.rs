@@ -88,6 +88,11 @@ pub struct ProjectSettings {
     /// externally-set `ENABLE_TOOL_SEARCH` passes through untouched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_tool_search: Option<bool>,
+    /// SSH destination of a machine that runs the Headroom proxy for this
+    /// scope (`user@host`, an ssh-config alias, or `ssh://user@host:port`).
+    /// A project value of `local` overrides a global remote back to local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headroom_remote: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headroom_env: BTreeMap<String, String>,
 }
@@ -103,6 +108,10 @@ pub const PERMISSION_MODES: [&str; 4] =
 /// falls back to its own default, `agent-90`).
 pub const SAVINGS_PROFILES: [&str; 4] =
     ["coding", "agent-90", "balanced", "general"];
+
+/// Project-level `headroom_remote` value that forces a local proxy even when
+/// the global setting names a remote host.
+pub const REMOTE_LOCAL: &str = "local";
 
 const GLOBAL_DIR: &str = ".whetstone";
 const GLOBAL_SETTINGS_FILENAME: &str = "settings.json";
@@ -123,6 +132,11 @@ pub struct GlobalSettings {
     pub savings_profile: Option<String>,
     #[serde(default)]
     pub enable_tool_search: bool,
+    /// SSH destination of a machine that runs the Headroom proxy for this
+    /// scope (`user@host`, an ssh-config alias, or `ssh://user@host:port`).
+    /// A project value of `local` overrides a global remote back to local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headroom_remote: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headroom_env: BTreeMap<String, String>,
 }
@@ -191,6 +205,8 @@ pub struct ResolvedSettings {
     pub permission_mode: Option<String>,
     pub savings_profile: Option<String>,
     pub enable_tool_search: bool,
+    /// SSH destination of the remote Headroom host; `None` means local.
+    pub headroom_remote: Option<String>,
     pub headroom_env: BTreeMap<String, String>,
 }
 
@@ -230,6 +246,12 @@ impl ResolvedSettings {
             enable_tool_search: project
                 .enable_tool_search
                 .unwrap_or(global.enable_tool_search),
+            headroom_remote: project
+                .headroom_remote
+                .clone()
+                .or_else(|| global.headroom_remote.clone())
+                .map(|d| d.trim().to_string())
+                .filter(|d| !d.is_empty() && d != REMOTE_LOCAL),
             headroom_env,
         }
     }
@@ -511,6 +533,35 @@ mod tests {
         let s = ProjectSettings::default();
         let raw = serde_json::to_string(&s).unwrap();
         assert!(!raw.contains("enable_tool_search"));
+    }
+
+    #[test]
+    fn resolve_headroom_remote_project_over_global_and_local_override() {
+        let global = GlobalSettings {
+            headroom_remote: Some("me@big-box".into()),
+            ..Default::default()
+        };
+        let resolve = |project: Option<&str>| {
+            ResolvedSettings::resolve(
+                &global,
+                &ProjectSettings {
+                    headroom_remote: project.map(str::to_string),
+                    ..Default::default()
+                },
+            )
+            .headroom_remote
+        };
+        assert_eq!(resolve(None).as_deref(), Some("me@big-box"));
+        assert_eq!(resolve(Some("other")).as_deref(), Some("other"));
+        assert_eq!(resolve(Some("local")), None);
+        assert_eq!(
+            ResolvedSettings::resolve(
+                &GlobalSettings::default(),
+                &ProjectSettings::default()
+            )
+            .headroom_remote,
+            None
+        );
     }
 
     #[test]

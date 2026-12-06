@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::config::{ToolVersions, WhetstoneManifest};
 use crate::memory::MemoryProvider;
 use crate::{
-    config, doctor, headroom, integrations, migrate, preflight, rtk, shell, ui,
-    update,
+    config, doctor, headroom, integrations, migrate, preflight, remote, rtk,
+    shell, ui, update,
 };
 
 pub(crate) const DEFAULT_PROXY: &str = "http://127.0.0.1:8787";
@@ -42,18 +42,164 @@ pub fn resolve_assets_dir() -> Result<PathBuf> {
     );
 }
 
-pub fn run(full: bool, headroom_extras: &str) -> Result<()> {
-    maybe_self_update(full, headroom_extras);
+/// `whetstone setup --headroom-remote DEST [--remote-install]`.
+#[derive(Debug, Default, Clone)]
+pub struct RemoteArg {
+    pub dest: Option<String>,
+    pub install: bool,
+}
+
+pub fn run(
+    full: bool,
+    headroom_extras: &str,
+    remote: &RemoteArg,
+) -> Result<()> {
+    maybe_self_update(full, headroom_extras, remote);
 
     let migrated = migrate::detect_and_offer(false)?;
 
     if ui::is_interactive() {
-        return crate::wizard::run(full, headroom_extras, migrated);
+        return crate::wizard::run(full, headroom_extras, migrated, remote);
     }
-    run_sequential(full, headroom_extras, migrated)
+    run_sequential(full, headroom_extras, migrated, remote)
 }
 
-fn maybe_self_update(full: bool, headroom_extras: &str) {
+/// Decide where the Headroom proxy runs, and make a chosen remote ready.
+///
+/// Returns the value to record as this *project's* `headroom_remote`:
+/// `None` leaves the manifest alone (nothing asked, or the choice was saved
+/// globally), `Some("")` clears it, `Some("local")` pins this project local
+/// under a global remote, and anything else is the ssh destination.
+pub(crate) fn configure_headroom_location(
+    arg: &RemoteArg,
+    headroom_extras: &str,
+    full: bool,
+) -> Result<Option<String>> {
+    let mut global = config::GlobalSettings::load().unwrap_or_default();
+    let project = WhetstoneManifest::load(&WhetstoneManifest::path_for(
+        &std::env::current_dir()?,
+    ))
+    .ok()
+    .flatten()
+    .map(|m| m.settings)
+    .unwrap_or_default();
+    let current =
+        config::ResolvedSettings::resolve(&global, &project).headroom_remote;
+
+    let (dest, for_project, install) = match &arg.dest {
+        Some(dest) => (dest.clone(), true, arg.install),
+        // `--full` refreshes an existing install; it never re-asks.
+        None if full || !ui::is_interactive() => return Ok(None),
+        None => {
+            let places = ["This machine", "A remote machine (over SSH)"];
+            let default = usize::from(current.is_some());
+            if ui::select(
+                "Where should the Headroom proxy run?",
+                &places,
+                default,
+            ) == 0
+            {
+                return Ok(match (&global.headroom_remote, current) {
+                    (Some(_), _) => Some(config::REMOTE_LOCAL.to_string()),
+                    (None, Some(_)) => Some(String::new()),
+                    (None, None) => None,
+                });
+            }
+
+            let hint = current
+                .as_deref()
+                .map(|c| format!(" [{c}]"))
+                .unwrap_or_default();
+            let typed = ui::input(&format!(
+                "SSH destination (user@host or an ssh-config alias){hint}:"
+            ));
+            let dest = if typed.is_empty() {
+                current.context("no ssh destination given")?
+            } else {
+                typed
+            };
+            remote::validate_dest(&dest)?;
+
+            let scopes = ["This project", "All projects (global default)"];
+            let for_project =
+                ui::select("Use the remote Headroom for:", &scopes, 0) == 0;
+            ensure_reachable(&dest)?;
+            let modes =
+                ["Install and configure it now", "It is already set up"];
+            let install =
+                ui::select(&format!("Headroom on {dest}:"), &modes, 0) == 0;
+            (dest, for_project, install)
+        }
+    };
+
+    if arg.dest.is_some() {
+        ensure_reachable(&dest)?;
+    }
+    if install {
+        ui::info(&format!("installing headroom on {dest}"));
+        remote::install(&dest, headroom_extras)?;
+    }
+    match remote::status(&dest)?.problem() {
+        Some(problem) => ui::warn(&format!(
+            "{dest}: {problem} — run `whetstone install-tools` to fix it"
+        )),
+        None => ui::ok(&format!("remote headroom ready on {dest}")),
+    }
+
+    if for_project {
+        return Ok(Some(dest));
+    }
+    global.headroom_remote = Some(dest);
+    global.save()?;
+    ui::ok("saved remote headroom as the global default");
+    // A stale project value would shadow the global one just chosen.
+    Ok(project.headroom_remote.map(|_| String::new()))
+}
+
+/// Remote mode needs key/agent login: every launch runs ssh unattended.
+fn ensure_reachable(dest: &str) -> Result<()> {
+    let Err(e) = remote::reachable(dest) else {
+        return Ok(());
+    };
+    ui::warn(&format!("cannot log in to {dest} without a prompt: {e:#}"));
+    if ui::is_interactive()
+        && ui::confirm(
+            &format!("Run `ssh-copy-id {dest}` to set up key login?"),
+            true,
+        )
+    {
+        let _pause = ui::pause_wizard();
+        remote::copy_id(dest)?;
+        return remote::reachable(dest)
+            .context("still cannot log in with a key");
+    }
+    Err(e).context(
+        "a remote headroom needs key-based ssh login (no password prompt)",
+    )
+}
+
+/// A project-scoped remote has nowhere to live when no manifest is written
+/// (memory provider skipped), so it becomes the global default instead.
+pub(crate) fn save_remote_globally(project_remote: Option<String>) {
+    let Some(dest) = project_remote.filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let mut global = config::GlobalSettings::load().unwrap_or_default();
+    global.headroom_remote = Some(dest).filter(|d| d != config::REMOTE_LOCAL);
+    match global.save() {
+        Ok(()) => ui::warn(
+            "no project manifest is written without a memory provider — \
+             saved the Headroom location globally instead",
+        ),
+        Err(e) => ui::warn(&format!("could not save Headroom location: {e:#}")),
+    }
+}
+
+fn maybe_self_update(
+    full: bool,
+    headroom_extras: &str,
+    remote_arg: &RemoteArg,
+) {
     if std::env::var("WHETSTONE_SETUP_UPDATED").is_ok() {
         return;
     }
@@ -69,11 +215,11 @@ fn maybe_self_update(full: bool, headroom_extras: &str) {
         ui::ok(&format!(
             "updated whetstone {from} → {to}, restarting setup…"
         ));
-        re_exec_setup(full, headroom_extras);
+        re_exec_setup(full, headroom_extras, remote_arg);
     }
 }
 
-fn re_exec_setup(full: bool, headroom_extras: &str) -> ! {
+fn re_exec_setup(full: bool, headroom_extras: &str, remote: &RemoteArg) -> ! {
     let exe = std::env::current_exe().expect("current exe path");
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("setup");
@@ -81,6 +227,12 @@ fn re_exec_setup(full: bool, headroom_extras: &str) -> ! {
         cmd.arg("--full");
     }
     cmd.args(["--headroom-extras", headroom_extras]);
+    if let Some(dest) = &remote.dest {
+        cmd.args(["--headroom-remote", dest]);
+        if remote.install {
+            cmd.arg("--remote-install");
+        }
+    }
     cmd.env("WHETSTONE_SETUP_UPDATED", "1");
 
     #[cfg(unix)]
@@ -103,6 +255,7 @@ fn run_sequential(
     full: bool,
     headroom_extras: &str,
     migrated: bool,
+    remote: &RemoteArg,
 ) -> Result<()> {
     ui::info("whetstone setup");
 
@@ -114,6 +267,8 @@ fn run_sequential(
 
     ui::info("step 1/7 — headroom");
     headroom::install(headroom_extras, full)?;
+    let project_remote =
+        configure_headroom_location(remote, headroom_extras, full)?;
 
     ui::info("step 2/7 — rtk");
     rtk::install(full)?;
@@ -133,8 +288,9 @@ fn run_sequential(
     };
 
     if provider != MemoryProvider::Skip {
-        complete_setup(provider, &assets, full)?;
+        complete_setup(provider, &assets, full, project_remote)?;
     } else {
+        save_remote_globally(project_remote);
         ui::info("skipped memory provider, skills, integrations, manifest");
     }
 
@@ -149,12 +305,14 @@ pub(crate) fn complete_setup(
     provider: MemoryProvider,
     assets: &Path,
     full: bool,
+    project_remote: Option<String>,
 ) -> Result<()> {
     install_general_assets(assets, full)?;
     install_provider_binary(provider)?;
     integrations::run_all(provider)?;
+    // Before doctor, so its remote checks see the location just chosen.
+    write_manifest(provider, project_remote)?;
     let _report = doctor::run()?;
-    write_manifest(provider)?;
     generate_stack_setup(provider)?;
     Ok(())
 }
@@ -246,7 +404,32 @@ pub(crate) fn install_provider_binary(provider: MemoryProvider) -> Result<()> {
     }
 }
 
-fn write_manifest(provider: MemoryProvider) -> Result<()> {
+/// A fresh manifest that keeps what a rerun of setup must not lose: the
+/// project's settings, dismissed models, migration id, and creation time.
+fn build_manifest(
+    provider: MemoryProvider,
+    tools: ToolVersions,
+    existing: Option<WhetstoneManifest>,
+    project_remote: Option<String>,
+) -> WhetstoneManifest {
+    let mut manifest = config::WhetstoneManifest::new(provider, tools);
+    if let Some(existing) = existing {
+        manifest.migration_id = existing.migration_id;
+        manifest.settings = existing.settings;
+        manifest.dismissed_models = existing.dismissed_models;
+        manifest.created_at = existing.created_at;
+    }
+    if let Some(remote) = project_remote {
+        manifest.settings.headroom_remote =
+            Some(remote).filter(|r| !r.is_empty());
+    }
+    manifest
+}
+
+fn write_manifest(
+    provider: MemoryProvider,
+    project_remote: Option<String>,
+) -> Result<()> {
     let project_dir = std::env::current_dir()?;
     let manifest_path = WhetstoneManifest::path_for(&project_dir);
     let tools = ToolVersions {
@@ -254,13 +437,8 @@ fn write_manifest(provider: MemoryProvider) -> Result<()> {
         icm: crate::icm::installed_version(),
         headroom: headroom::installed_version(),
     };
-    let mut manifest = config::WhetstoneManifest::new(provider, tools);
-
-    if let Ok(Some(existing)) = WhetstoneManifest::load(&manifest_path) {
-        if let Some(mid) = existing.migration_id() {
-            manifest.set_migration_id(mid);
-        }
-    }
+    let existing = WhetstoneManifest::load(&manifest_path).ok().flatten();
+    let manifest = build_manifest(provider, tools, existing, project_remote);
 
     manifest.save(&manifest_path)?;
     ui::ok(&format!("wrote manifest to {}", manifest_path.display()));
@@ -406,4 +584,61 @@ fn same_file(a: &PathBuf, b: &PathBuf) -> bool {
         return false;
     };
     a_canon == b_canon
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rerunning_setup_keeps_project_settings() {
+        let mut existing = WhetstoneManifest::new(
+            MemoryProvider::Icm,
+            ToolVersions::default(),
+        );
+        existing.settings.api_model = Some("claude-opus-5-5".into());
+        existing.settings.headroom_remote = Some("me@box".into());
+        existing.dismissed_models.push("claude-opus-5".into());
+        existing.set_migration_id("20260607-153012");
+        let created = existing.created_at;
+
+        let rebuilt = build_manifest(
+            MemoryProvider::Icm,
+            ToolVersions::default(),
+            Some(existing),
+            None,
+        );
+
+        assert_eq!(
+            rebuilt.settings.api_model.as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(rebuilt.settings.headroom_remote.as_deref(), Some("me@box"));
+        assert_eq!(rebuilt.dismissed_models, vec!["claude-opus-5".to_string()]);
+        assert_eq!(rebuilt.migration_id(), Some("20260607-153012"));
+        assert_eq!(rebuilt.created_at, created);
+    }
+
+    #[test]
+    fn chosen_location_is_set_overridden_or_cleared() {
+        let build = |existing: Option<&str>, chosen: Option<&str>| {
+            let mut m = WhetstoneManifest::new(
+                MemoryProvider::Icm,
+                ToolVersions::default(),
+            );
+            m.settings.headroom_remote = existing.map(str::to_string);
+            build_manifest(
+                MemoryProvider::Icm,
+                ToolVersions::default(),
+                Some(m),
+                chosen.map(str::to_string),
+            )
+            .settings
+            .headroom_remote
+        };
+        assert_eq!(build(None, Some("me@box")).as_deref(), Some("me@box"));
+        assert_eq!(build(Some("old"), Some("local")).as_deref(), Some("local"));
+        assert_eq!(build(Some("old"), Some("")), None);
+        assert_eq!(build(Some("old"), None).as_deref(), Some("old"));
+    }
 }

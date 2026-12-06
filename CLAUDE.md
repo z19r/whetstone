@@ -44,7 +44,7 @@ Single binary distribution. Users run `whetstone setup` from inside a git projec
 <!-- AUTO-GENERATED: cli -->
 ```
 whetstone                              # Default: headroom wrap claude (auto-selects newest available Opus; falls back to claude-opus-5-5)
-whetstone setup [--full] [--headroom-extras EXTRAS]
+whetstone setup [--full] [--headroom-extras EXTRAS] [--headroom-remote SSH_DEST [--remote-install]]
 whetstone project uninstall            # Remove whetstone files from this project
 whetstone global uninstall             # Remove global binaries, RTK, Headroom
 whetstone claude [args...]
@@ -150,6 +150,20 @@ own proxy rather than sharing one that caches. Turn it off when debugging
 model-output quality, where a replayed response masks whether a retry would
 differ.
 
+`whetstone settings` also exposes **Headroom Remote** (`headroom_remote`) — an
+ssh destination for a machine that runs the Headroom proxy instead of this one,
+stored per-project or globally, project-over-global (a project value of `local`
+overrides a global remote). `whetstone setup` asks where the proxy should run
+and can install Headroom on the remote; `--headroom-remote SSH_DEST
+[--remote-install]` does the same non-interactively. Local Headroom stays a
+managed dependency — it is the client (`headroom wrap claude`, the retrieve
+MCP). `doctor` replaces its local startup check with remote ones (ssh login,
+remote install, a throwaway proxy with this project's config started on that
+host), `install-tools` repairs the remote install, `update` upgrades it,
+`stats` reads through the tunnel, and `global uninstall` offers to stop remote
+proxies and remove Headroom there. An unreachable remote is a `[WARN]` plus a
+local proxy for that session, never a failed launch.
+
 ## Architecture
 
 ```
@@ -206,6 +220,7 @@ src/
 ├── shell.rs         # Shell profile detection, env var injection
 ├── preflight.rs     # Dependency checks (python, git, curl, uv)
 ├── headroom.rs      # Headroom install/upgrade (extras configurable)
+├── remote.rs        # Remote Headroom over SSH: install, per-config spawn, tunnel
 ├── rtk.rs           # RTK install/upgrade + collision detection
 ├── version.rs       # Semver parse, compare, bump
 └── ui.rs            # Colored output, interactive prompts
@@ -219,6 +234,7 @@ src/
 - **Absolute paths in hooks**: avoids PATH/shell-state issues
 - **Global tools, per-project config**: RTK/Headroom installed globally; memory provider and version-pinned manifest are per-project
 - **Per-config proxy registry**: whetstone runs one proxy per distinct resolved config, keyed by a fingerprint (savings profile, telemetry, memory, upstream URL, and the non-memory-path `HEADROOM_*` apply set) over entries in `~/.whetstone/proxies.json` (`src/proxy_registry.rs`). Two sessions that would spawn a byte-identical proxy share it; anything that differs — including memory on vs. off — gets its own. Port `8787` is only a best-effort launch-order anchor so a bare `claude` launch and doctor's fast path still find a proxy there when nothing else has claimed it; it is not a fixed single-proxy port. The memory DB path itself stays out of the fingerprint (see below), so it can't fracture reuse on its own.
+- **Remote proxies are tunnels in the same registry**: with `headroom_remote` set, the registry's spawn step runs `remote::ensure_proxy` (reuse-or-spawn on the remote, state in its `~/.whetstone/proxies/<fingerprint>.{port,pid,log}`) and then `ssh -L`; the entry's pid is the ssh tunnel and its `remote` field names the host. The destination is part of the fingerprint only when set, so local fingerprints are unchanged. Everything after "which local port?" is identical to local. All ssh lives in `src/remote.rs`, always `BatchMode=yes`, with the destination validated (it can come from a project file) and every value shell-quoted.
 - **No rate limiting on a whetstone proxy**: every proxy whetstone spawns (and a bare `whetstone proxy`) gets `--no-rate-limit` — a local proxy only fronts this machine's Claude Code sessions, which the upstream API already throttles. The flag is gated on one `headroom proxy --help` probe (`ProxyFlagSupport` in `src/wrapper.rs`, which answers for every optional flag from a single probe), so an older headroom that doesn't know it still starts.
 - **Global Headroom memory root**: whetstone pins `HEADROOM_MEMORY_DB_PATH` to `~/.headroom/memory.db` so per-project memory DBs live under `~/.headroom/memories/projects/` instead of accumulating in whichever project launched the proxy — unaffected by per-config proxy reuse above. `wrap_claude` auto-consolidates any stray project-local `.headroom` store into that root (never overwriting global data; seed DBs migrate all-or-nothing), and `whetstone memory consolidate [--dry-run]` runs it explicitly (`src/memory_consolidate.rs`)
 - **Tool-managed hooks**: v3 delegates `~/.claude/settings.json` hook entries to `rtk init` / `icm init`; whetstone never hand-merges them (`doctor` reports drift, `migrate` archives before touching state)

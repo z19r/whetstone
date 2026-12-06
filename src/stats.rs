@@ -13,8 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::ui;
 
-const HEADROOM_STATS_URL: &str = "http://127.0.0.1:8787/stats";
-const HEADROOM_HEALTH_URL: &str = "http://127.0.0.1:8787/health";
+const LOCAL_PORT: u16 = crate::proxy_registry::ANCHOR_PORT;
 const PROXY_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const PROXY_POLL_INTERVAL: Duration = Duration::from_millis(300);
 
@@ -104,13 +103,15 @@ struct Requests {
     cached: u64,
 }
 
-fn fetch_stats() -> Result<HeadroomStats> {
-    let body = ureq::get(HEADROOM_STATS_URL)
+fn fetch_stats(port: u16) -> Result<HeadroomStats> {
+    let body = ureq::get(format!("http://127.0.0.1:{port}/stats"))
         .config()
         .timeout_global(Some(std::time::Duration::from_secs(3)))
         .build()
         .call()
-        .context("headroom proxy not reachable at localhost:8787")?
+        .with_context(|| {
+            format!("headroom proxy not reachable at localhost:{port}")
+        })?
         .into_body()
         .read_to_string()
         .context("failed to read headroom stats")?;
@@ -167,7 +168,7 @@ fn section_header(title: &str) -> Line<'_> {
 }
 
 fn proxy_is_running() -> bool {
-    ureq::get(HEADROOM_HEALTH_URL)
+    ureq::get(format!("http://127.0.0.1:{LOCAL_PORT}/health"))
         .config()
         .timeout_global(Some(Duration::from_secs(2)))
         .build()
@@ -222,7 +223,20 @@ impl Drop for TempProxy {
 }
 
 pub fn run() -> Result<()> {
-    let _temp_proxy = if proxy_is_running() {
+    // A remote project's numbers live on the remote proxy: read them through
+    // the same tunnel a session would use instead of starting a local proxy.
+    let remote_port = match crate::remote::configured() {
+        Some(dest) => match crate::wrapper::session_proxy_port() {
+            Some(port) => Some(port),
+            None => {
+                ui::warn(&format!("could not reach headroom on {dest}"));
+                return Ok(());
+            }
+        },
+        None => None,
+    };
+
+    let _temp_proxy = if remote_port.is_some() || proxy_is_running() {
         None
     } else {
         match TempProxy::start() {
@@ -235,7 +249,7 @@ pub fn run() -> Result<()> {
         }
     };
 
-    let stats = match fetch_stats() {
+    let stats = match fetch_stats(remote_port.unwrap_or(LOCAL_PORT)) {
         Ok(s) => s,
         Err(e) => {
             ui::warn(&format!("failed to fetch stats: {e:#}"));

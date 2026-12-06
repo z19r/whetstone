@@ -346,6 +346,35 @@ enum DependencyDecision {
     NotInstalled,
 }
 
+/// Bring the remote host's headroom up to the latest release, like the local
+/// one above it.
+fn update_remote_headroom(
+    dest: &str,
+    latest: Option<&str>,
+    full: bool,
+) -> ui::ComponentStatus {
+    use ui::ComponentStatus as S;
+    let current = match crate::remote::status(dest) {
+        Ok(status) => status.headroom,
+        Err(e) => return S::Failed(format!("{e:#}")),
+    };
+    match dependency_decision(current.as_deref(), latest, full) {
+        DependencyDecision::UpToDate(v) => S::UpToDate(v),
+        DependencyDecision::NotInstalled => S::NotInstalled,
+        DependencyDecision::Refresh => {
+            if let Err(e) = crate::remote::install(dest, "all") {
+                return S::Failed(format!("{e:#}"));
+            }
+            let new = crate::remote::status(dest).ok().and_then(|s| s.headroom);
+            match (current, new) {
+                (Some(old), Some(new)) if old != new => S::Updated(old, new),
+                (_, Some(new)) => S::UpToDate(new),
+                _ => S::Failed("not runnable after upgrade".into()),
+            }
+        }
+    }
+}
+
 fn dependency_decision(
     installed: Option<&str>,
     remote_latest: Option<&str>,
@@ -589,6 +618,21 @@ pub fn run(full: bool) -> Result<()> {
         updated_count += 1;
     }
     ui::component_line("headroom", &headroom_status);
+
+    if let Some(dest) = crate::remote::configured() {
+        let status =
+            update_remote_headroom(&dest, headroom_remote.as_deref(), full);
+        if matches!(&status, ui::ComponentStatus::Updated(_, _)) {
+            updated_count += 1;
+            // Deliberately not restarted: a live session may be mid-request
+            // on a proxy there, same reason local proxies are left alone.
+            ui::info(&format!(
+                "proxies already running on {dest} keep the old version \
+                 until they stop (`whetstone install-tools --force` restarts them)"
+            ));
+        }
+        ui::component_line(&format!("headroom @ {dest}"), &status);
+    }
 
     // A headroom upgrade can shift its binary path, leaving the registered MCP
     // command stale and making `headroom_retrieve` warn every session start.
