@@ -141,6 +141,17 @@ pub struct GlobalSettings {
     pub headroom_env: BTreeMap<String, String>,
 }
 
+/// Write a file so readers only ever see the old or the new contents: a
+/// plain `fs::write` truncates first, and a launch reading in that instant
+/// would silently fall back to default settings.
+pub fn write_atomic(path: &Path, contents: &str) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    fs::write(&tmp, contents)
+        .and_then(|()| fs::rename(&tmp, path))
+        .with_context(|| format!("writing {}", path.display()))
+}
+
 impl GlobalSettings {
     pub fn path() -> Option<PathBuf> {
         dirs::home_dir()
@@ -169,8 +180,7 @@ impl GlobalSettings {
         }
         let pretty = serde_json::to_string_pretty(self)
             .context("serializing global settings")?;
-        fs::write(&path, pretty)
-            .with_context(|| format!("writing {}", path.display()))
+        write_atomic(&path, &pretty)
     }
 }
 
@@ -314,7 +324,7 @@ impl WhetstoneManifest {
         Ok(Some(parsed))
     }
 
-    /// Atomic write: serialize, ensure parent dir exists, write.
+    /// Serialize, ensure the parent dir exists, write atomically.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -322,9 +332,7 @@ impl WhetstoneManifest {
         }
         let pretty = serde_json::to_string_pretty(self)
             .context("serializing whetstone.json")?;
-        fs::write(path, pretty)
-            .with_context(|| format!("writing {}", path.display()))?;
-        Ok(())
+        write_atomic(path, &pretty)
     }
 
     /// Refresh `updated_at` and persist the change.

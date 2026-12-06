@@ -64,9 +64,11 @@ struct DashboardState {
     tab: usize,
     last_refresh: Instant,
     status_msg: String,
-    /// Remote headroom version, fetched once: ssh on every refresh tick
-    /// would stall the TUI.
+    /// Remote headroom version: outer `None` = no remote configured, inner
+    /// `None` = not known (yet). Fetched once, on a thread — ssh can take
+    /// its whole connect timeout, and the TUI must not wait for it.
     remote_headroom: Option<Option<String>>,
+    remote_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
 }
 
 impl DashboardState {
@@ -77,10 +79,19 @@ impl DashboardState {
             last_refresh: Instant::now()
                 - Duration::from_secs(REFRESH_SECS + 1),
             status_msg: "Loading...".into(),
-            remote_headroom: crate::remote::configured().map(|dest| {
-                crate::remote::status(&dest).ok().and_then(|s| s.headroom)
-            }),
+            remote_headroom: None,
+            remote_rx: None,
         };
+        if let Some(dest) = crate::remote::configured() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let version =
+                    crate::remote::status(&dest).ok().and_then(|s| s.headroom);
+                let _ = tx.send(version);
+            });
+            state.remote_headroom = Some(None);
+            state.remote_rx = Some(rx);
+        }
         state.refresh();
         state
     }
@@ -137,6 +148,17 @@ impl DashboardState {
         }
         self.last_refresh = Instant::now();
         self.status_msg = "Ready".into();
+    }
+
+    /// Pick up the remote version once the background ssh has answered.
+    fn poll_remote(&mut self) {
+        let Some(Ok(version)) = self.remote_rx.as_ref().map(|rx| rx.try_recv())
+        else {
+            return;
+        };
+        self.remote_headroom = Some(version);
+        self.remote_rx = None;
+        self.refresh();
     }
 
     fn should_refresh(&self) -> bool {
@@ -290,6 +312,7 @@ fn run_loop(terminal: &mut DefaultTerminal) -> Result<()> {
     let mut state = DashboardState::new();
 
     loop {
+        state.poll_remote();
         terminal.draw(|frame| draw(frame, &state))?;
 
         if event::poll(Duration::from_millis(POLL_MS))? {

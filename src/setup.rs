@@ -99,11 +99,10 @@ pub(crate) fn configure_headroom_location(
                 default,
             ) == 0
             {
-                return Ok(match (&global.headroom_remote, current) {
-                    (Some(_), _) => Some(config::REMOTE_LOCAL.to_string()),
-                    (None, Some(_)) => Some(String::new()),
-                    (None, None) => None,
-                });
+                return Ok(local_choice(
+                    global.headroom_remote.is_some(),
+                    project.headroom_remote.is_some(),
+                ));
             }
 
             let hint = current
@@ -154,6 +153,16 @@ pub(crate) fn configure_headroom_location(
     ui::ok("saved remote headroom as the global default");
     // A stale project value would shadow the global one just chosen.
     Ok(project.headroom_remote.map(|_| String::new()))
+}
+
+/// What choosing "This machine" records for the project: pin it `local`
+/// under a global remote, clear a project remote, else leave things alone.
+fn local_choice(global_remote: bool, project_remote: bool) -> Option<String> {
+    match (global_remote, project_remote) {
+        (true, _) => Some(config::REMOTE_LOCAL.to_string()),
+        (false, true) => Some(String::new()),
+        (false, false) => None,
+    }
 }
 
 /// Remote mode needs key/agent login: every launch runs ssh unattended.
@@ -346,17 +355,7 @@ pub(crate) fn detect_installed_provider() -> Result<MemoryProvider> {
         return Ok(manifest.provider.into());
     }
 
-    // Fall back to a shallow scan of settings.json for an ICM hint.
-    let settings_path = dirs::home_dir()
-        .context("home directory")?
-        .join(".claude/settings.json");
-
-    if !settings_path.exists() {
-        return Ok(MemoryProvider::Icm);
-    }
-
-    // No manifest yet: default to ICM. Phase 3 migration is where AutoMem
-    // installs get detected and translated.
+    // No manifest yet: default to ICM.
     Ok(MemoryProvider::Icm)
 }
 
@@ -617,6 +616,14 @@ mod tests {
         assert_eq!(rebuilt.dismissed_models, vec!["claude-opus-5".to_string()]);
         assert_eq!(rebuilt.migration_id(), Some("20260607-153012"));
         assert_eq!(rebuilt.created_at, created);
+    }
+
+    #[test]
+    fn choosing_this_machine_overrides_clears_or_does_nothing() {
+        assert_eq!(local_choice(true, false).as_deref(), Some("local"));
+        assert_eq!(local_choice(true, true).as_deref(), Some("local"));
+        assert_eq!(local_choice(false, true).as_deref(), Some(""));
+        assert_eq!(local_choice(false, false), None);
     }
 
     #[test]

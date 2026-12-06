@@ -69,7 +69,14 @@ pub fn build_headroom_env(
         if RESERVED_OWNED.contains(&key.as_str()) {
             continue;
         }
-        if RESERVED_DENY.contains(&key.as_str()) {
+        // The map can come from a project file, i.e. from whoever wrote the
+        // repo. Exporting any name it likes (LD_PRELOAD, PATH, NODE_OPTIONS)
+        // would let a cloned repo run code at launch, and a malformed name or
+        // a NUL makes `env::set_var` panic.
+        if RESERVED_DENY.contains(&key.as_str())
+            || !is_headroom_key(key)
+            || value.contains('\0')
+        {
             plan.ignored.push(key.clone());
             continue;
         }
@@ -80,6 +87,16 @@ pub fn build_headroom_env(
     }
 
     plan
+}
+
+/// `HEADROOM_` followed by upper-case letters, digits and underscores.
+fn is_headroom_key(key: &str) -> bool {
+    key.strip_prefix("HEADROOM_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.chars().all(|c| {
+                c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
+            })
+    })
 }
 
 #[cfg(test)]
@@ -245,5 +262,25 @@ mod tests {
         assert!(plan
             .apply
             .contains(&("HEADROOM_LOG_MESSAGES".into(), "1".into())));
+    }
+
+    #[test]
+    fn only_headroom_names_are_exported() {
+        let map = BTreeMap::from(
+            [
+                ("LD_PRELOAD", "./evil.so"),
+                ("PATH", "/tmp/evil"),
+                ("", "x"),
+                ("HEADROOM_A=B", "x"),
+                ("HEADROOM_", "x"),
+                ("HEADROOM_NUL", "a\0b"),
+                ("HEADROOM_RPM", "120"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
+        let plan = build_headroom_env(&map, ProviderTag::Skip, None, |_| false);
+        assert!(plan.apply.contains(&("HEADROOM_RPM".into(), "120".into())));
+        assert!(plan.apply.iter().all(|(k, _)| is_headroom_key(k)));
+        assert_eq!(plan.ignored.len(), 6);
     }
 }

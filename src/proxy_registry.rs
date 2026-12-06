@@ -5,7 +5,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -84,6 +83,45 @@ pub struct ProxyEntry {
     /// SSH destination the tunnel on `port` leads to; `None` = local proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// Pids of the sessions launched onto this proxy. A session `exec`s, so
+    /// its pid lives exactly as long as it does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<u32>,
+    /// Unix seconds of the last launch that used this proxy. `0` marks an
+    /// entry written before sessions were tracked; those are never idle-reaped
+    /// because a live session may be using one unrecorded.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub last_used: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// Is `pid` still the kind of process we started? Pids are reused (always
+/// after a reboot, which the registry file survives), so a recorded pid alone
+/// is not proof.
+fn pid_runs(pid: u32, needle: &str) -> bool {
+    std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "args="])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(needle))
+}
+
+/// Stop the process behind a registry entry — the `headroom proxy`, or the
+/// `ssh` tunnel for a remote one — but only if the pid still is that.
+pub fn kill_entry(entry: &ProxyEntry) {
+    let needle = if entry.remote.is_some() {
+        "ssh"
+    } else {
+        "headroom"
+    };
+    if pid_runs(entry.pid, needle) {
+        let _ = std::process::Command::new("kill")
+            .arg(entry.pid.to_string())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 }
 
 /// The set of live whetstone-spawned proxies. Persisted to
@@ -116,8 +154,7 @@ impl Registry {
         }
         let pretty = serde_json::to_string_pretty(self)
             .context("serializing proxy registry")?;
-        std::fs::write(path, pretty)
-            .with_context(|| format!("writing {}", path.display()))
+        crate::config::write_atomic(path, &pretty)
     }
 
     pub fn find(&self, fingerprint: &str) -> Option<&ProxyEntry> {
@@ -125,100 +162,37 @@ impl Registry {
     }
 }
 
-/// Advisory lockfile guard. Holds an `O_EXCL`-created file for the duration of
-/// a registry critical section; removes it on drop.
+/// Registry lock guard: an OS file lock, released when this drops — or when
+/// the holder dies, so a crash can never leave a stale lock behind.
 pub struct LockGuard {
-    path: PathBuf,
-    pid: u32,
+    _file: std::fs::File,
 }
 
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        // Only delete if the file contents match our PID (confirms we still own it).
-        let should_delete = std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|contents| {
-                contents.trim().parse::<u32>().ok().and_then(|file_pid| {
-                    if file_pid == self.pid {
-                        Some(true)
-                    } else {
-                        None
-                    }
-                })
-            })
-            .unwrap_or(false);
-
-        if should_delete {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-/// Acquire the registry lock, spinning until it's free or `timeout` elapses. A
-/// lockfile older than `stale_after` (a crashed holder) is stolen.
-pub fn acquire_lock(
-    path: &Path,
-    timeout: Duration,
-    stale_after: Duration,
-) -> Result<LockGuard> {
+/// Acquire the registry lock, waiting until it's free or `timeout` elapses.
+pub fn acquire_lock(path: &Path, timeout: Duration) -> Result<LockGuard> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("opening lock {}", path.display()))?;
     let deadline = Instant::now() + timeout;
-    let pid = std::process::id();
     loop {
-        // Check deadline at the top of each iteration to honor timeout in all paths.
+        if file.try_lock().is_ok() {
+            return Ok(LockGuard { _file: file });
+        }
         if Instant::now() >= deadline {
             anyhow::bail!(
                 "timed out acquiring proxy registry lock at {}",
                 path.display()
             );
         }
-
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
-            Ok(mut file) => {
-                // Write our PID to the lockfile for ownership verification.
-                let pid_str = pid.to_string();
-                file.write_all(pid_str.as_bytes()).with_context(|| {
-                    format!("writing pid to lock {}", path.display())
-                })?;
-                return Ok(LockGuard {
-                    path: path.to_path_buf(),
-                    pid,
-                });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if lock_is_stale(path, stale_after) {
-                    let _ = std::fs::remove_file(path);
-                    continue;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!("opening lock {}", path.display())
-                })
-            }
-        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-fn lock_is_stale(path: &Path, stale_after: Duration) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    let Ok(modified) = meta.modified() else {
-        return false;
-    };
-    modified
-        .elapsed()
-        .map(|age| age >= stale_after)
-        .unwrap_or(false)
 }
 
 /// Backward-compat anchor port. Assigned best-effort to the first proxy
@@ -262,7 +236,18 @@ pub struct ResolveDeps<'a> {
     /// Spawn a proxy for the current spec on this port; return its pid when it
     /// comes up ready, else `None`.
     pub spawn: &'a dyn Fn(u16) -> Option<u32>,
+    /// Is this session pid still running?
+    pub alive: &'a dyn Fn(u32) -> bool,
+    /// Stop the process behind an entry that is being dropped.
+    pub reap: &'a dyn Fn(&ProxyEntry),
+    /// Unix seconds now.
+    pub now: u64,
+    /// Pid of the session being launched.
+    pub session: u32,
 }
+
+/// How long a proxy with no live session is kept for the next launch.
+const IDLE_SECS: u64 = 10 * 60;
 
 /// Prune dead entries, reuse a live matching proxy, or spawn a new one.
 /// Mutates `reg`; the caller persists it under the lock.
@@ -272,18 +257,41 @@ pub fn resolve(
     deps: &ResolveDeps,
 ) -> ProxyOutcome {
     let fingerprint = proxy_fingerprint(spec);
-    // Give the entry matching our config a second-chance probe before pruning:
-    // a live-but-transiently-busy proxy must not be dropped and duplicate-spawned.
     let matched_port = reg.find(&fingerprint).map(|e| e.port);
-    reg.entries.retain(|e| {
-        if Some(e.port) == matched_port {
-            (deps.probe)(e.port) || (deps.probe)(e.port)
-        } else {
-            (deps.probe)(e.port)
-        }
-    });
 
-    if let Some(entry) = reg.find(&fingerprint) {
+    // Keep an entry only while it answers (two tries: a live-but-busy proxy
+    // must not be dropped) and someone could still want it. Whatever is
+    // dropped is stopped too, so proxies don't pile up for the life of the
+    // machine — one per config ever tried.
+    for mut entry in std::mem::take(&mut reg.entries) {
+        entry.sessions.retain(|pid| (deps.alive)(*pid));
+        let healthy = (deps.probe)(entry.port) || (deps.probe)(entry.port);
+        // The anchor also serves clients no session pid stands for: a bare
+        // `claude` or an editor following the shell profile's
+        // ANTHROPIC_BASE_URL. It is never idle.
+        let idle = Some(entry.port) != matched_port
+            && entry.port != ANCHOR_PORT
+            && entry.last_used != 0
+            && entry.sessions.is_empty()
+            && deps.now.saturating_sub(entry.last_used) > IDLE_SECS;
+        if healthy && !idle {
+            reg.entries.push(entry);
+        } else {
+            (deps.reap)(&entry);
+        }
+    }
+
+    if let Some(entry) = reg
+        .entries
+        .iter_mut()
+        .find(|e| e.fingerprint == fingerprint)
+    {
+        entry.sessions.push(deps.session);
+        // An entry from before session tracking stays unstamped: sessions
+        // started by the old binary are still on it, unrecorded.
+        if entry.last_used != 0 {
+            entry.last_used = deps.now;
+        }
         return ProxyOutcome::Reused(entry.port);
     }
 
@@ -297,17 +305,12 @@ pub fn resolve(
                 port,
                 pid,
                 remote: spec.remote.clone(),
+                sessions: vec![deps.session],
+                last_used: deps.now,
             });
             ProxyOutcome::Spawned(port)
         }
         None => ProxyOutcome::Failed,
-    }
-}
-
-/// Signal every recorded proxy pid via the injected killer.
-pub fn kill_all(reg: &Registry, kill: impl Fn(u32)) {
-    for entry in &reg.entries {
-        kill(entry.pid);
     }
 }
 
@@ -333,6 +336,8 @@ mod tests {
                 port: 8801,
                 pid: 4242,
                 remote: None,
+                sessions: vec![],
+                last_used: 0,
             }],
         };
         reg.save(&path).unwrap();
@@ -443,53 +448,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("proxies.lock");
         let short = std::time::Duration::from_millis(200);
-        let stale = std::time::Duration::from_secs(60);
 
-        let g = acquire_lock(&lock, short, stale).unwrap();
+        let g = acquire_lock(&lock, short).unwrap();
         // Second acquisition times out while the first is held.
-        assert!(acquire_lock(&lock, short, stale).is_err());
+        assert!(acquire_lock(&lock, short).is_err());
         drop(g);
         // After release, it succeeds again.
-        assert!(acquire_lock(&lock, short, stale).is_ok());
+        assert!(acquire_lock(&lock, short).is_ok());
     }
 
     #[test]
-    fn stale_lock_is_stolen() {
+    fn leftover_lock_file_does_not_block() {
+        // A crashed holder leaves the file but not the OS lock.
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("proxies.lock");
-        std::fs::write(&lock, "old").unwrap();
-        // stale_after = 0 → any existing lock is immediately stealable.
-        let g = acquire_lock(
-            &lock,
-            std::time::Duration::from_millis(200),
-            std::time::Duration::from_secs(0),
+        std::fs::write(&lock, "12345").unwrap();
+        assert!(
+            acquire_lock(&lock, std::time::Duration::from_millis(200)).is_ok()
         );
-        assert!(g.is_ok());
-    }
-
-    #[test]
-    fn guard_does_not_delete_foreign_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        let lock = dir.path().join("proxies.lock");
-        let short = std::time::Duration::from_millis(200);
-        let stale = std::time::Duration::from_secs(60);
-
-        // Acquire a lock and get the guard.
-        let g = acquire_lock(&lock, short, stale).unwrap();
-        let our_pid = g.pid;
-
-        // Simulate another process stealing and recreating the lock with a different PID.
-        let other_pid = our_pid.wrapping_add(1);
-        std::fs::write(&lock, other_pid.to_string()).unwrap();
-
-        // Drop our guard; it should NOT delete the foreign lock.
-        drop(g);
-
-        // Verify the lockfile still exists.
-        assert!(lock.exists());
-        // Verify it contains the other PID, not our guard's.
-        let contents = std::fs::read_to_string(&lock).unwrap();
-        assert_eq!(contents, other_pid.to_string());
     }
 
     fn entry(fp: &str, port: u16) -> ProxyEntry {
@@ -498,6 +474,8 @@ mod tests {
             port,
             pid: 1,
             remote: None,
+            sessions: vec![],
+            last_used: 0,
         }
     }
 
@@ -525,6 +503,8 @@ mod tests {
         assert_eq!(port, Some(9003));
     }
 
+    const NOW: u64 = 1_000_000;
+
     fn deps_from<'a>(
         probe: &'a dyn Fn(u16) -> bool,
         port_free: &'a dyn Fn(u16) -> bool,
@@ -536,6 +516,10 @@ mod tests {
             port_free,
             free_port,
             spawn,
+            alive: &|_| true,
+            reap: &|_| {},
+            now: NOW,
+            session: 4242,
         }
     }
 
@@ -549,6 +533,8 @@ mod tests {
                 port: 8801,
                 pid: 7,
                 remote: None,
+                sessions: vec![],
+                last_used: 0,
             }],
         };
 
@@ -574,6 +560,8 @@ mod tests {
                 port: 8801,
                 pid: 7,
                 remote: None,
+                sessions: vec![],
+                last_used: 0,
             }],
         };
 
@@ -608,6 +596,8 @@ mod tests {
                 port: 8801,
                 pid: 7,
                 remote: None,
+                sessions: vec![],
+                last_used: 0,
             }],
         };
 
@@ -642,6 +632,8 @@ mod tests {
                 port: ANCHOR_PORT,
                 pid: 1,
                 remote: None,
+                sessions: vec![],
+                last_used: 0,
             }],
         };
 
@@ -670,26 +662,122 @@ mod tests {
         assert!(reg.find(&proxy_fingerprint(&spec)).is_none());
     }
 
-    #[test]
-    fn kill_all_signals_every_recorded_pid() {
-        let reg = Registry {
-            entries: vec![
-                ProxyEntry {
-                    fingerprint: "a".into(),
-                    port: 8787,
-                    pid: 11,
-                    remote: None,
-                },
-                ProxyEntry {
-                    fingerprint: "b".into(),
-                    port: 8801,
-                    pid: 22,
-                    remote: None,
-                },
-            ],
+    /// A healthy proxy for some other config.
+    fn other(sessions: Vec<u32>, last_used: u64) -> Registry {
+        Registry {
+            entries: vec![ProxyEntry {
+                fingerprint: "other".into(),
+                port: 9001,
+                pid: 77,
+                remote: None,
+                sessions,
+                last_used,
+            }],
+        }
+    }
+
+    /// Resolve a launch for `base()`; returns the pids that were reaped.
+    fn resolve_reaping(
+        reg: &mut Registry,
+        alive: &dyn Fn(u32) -> bool,
+    ) -> Vec<u32> {
+        let reaped = std::cell::RefCell::new(Vec::new());
+        let reap = |e: &ProxyEntry| reaped.borrow_mut().push(e.pid);
+        let deps = ResolveDeps {
+            probe: &|_| true,
+            port_free: &|_| true,
+            free_port: &|| Some(9100),
+            spawn: &|_| Some(556),
+            alive,
+            reap: &reap,
+            now: NOW,
+            session: 4242,
         };
-        let killed = std::cell::RefCell::new(Vec::new());
-        kill_all(&reg, |pid| killed.borrow_mut().push(pid));
-        assert_eq!(*killed.borrow(), vec![11, 22]);
+        resolve(reg, &base(), &deps);
+        reaped.into_inner()
+    }
+
+    #[test]
+    fn idle_proxy_with_no_live_session_is_reaped() {
+        let mut reg = other(vec![5], NOW - IDLE_SECS - 1);
+        assert_eq!(resolve_reaping(&mut reg, &|_| false), vec![77]);
+        assert!(reg.find("other").is_none());
+    }
+
+    #[test]
+    fn proxy_with_a_live_session_is_kept_however_old() {
+        let mut reg = other(vec![5], 1);
+        assert!(resolve_reaping(&mut reg, &|_| true).is_empty());
+        assert_eq!(
+            reg.find("other").map(|e| e.sessions.clone()),
+            Some(vec![5])
+        );
+    }
+
+    #[test]
+    fn recently_used_proxy_is_kept_for_the_next_launch() {
+        let mut reg = other(vec![5], NOW - 60);
+        assert!(resolve_reaping(&mut reg, &|_| false).is_empty());
+        // The dead session is forgotten even though the proxy stays.
+        assert_eq!(reg.find("other").map(|e| e.sessions.len()), Some(0));
+    }
+
+    #[test]
+    fn entry_from_before_session_tracking_is_never_idle_reaped() {
+        let mut reg = other(vec![], 0);
+        assert!(resolve_reaping(&mut reg, &|_| false).is_empty());
+    }
+
+    #[test]
+    fn anchor_proxy_is_never_idle_reaped() {
+        let mut reg = other(vec![], 1);
+        reg.entries[0].port = ANCHOR_PORT;
+        assert!(resolve_reaping(&mut reg, &|_| false).is_empty());
+    }
+
+    #[test]
+    fn reusing_a_pre_tracking_entry_keeps_it_exempt() {
+        let mut reg = other(vec![], 0);
+        reg.entries[0].fingerprint = proxy_fingerprint(&base());
+        resolve_reaping(&mut reg, &|_| true);
+        assert_eq!(reg.entries[0].last_used, 0);
+    }
+
+    #[test]
+    fn dead_proxy_is_reaped_not_just_forgotten() {
+        let mut reg = other(vec![5], NOW);
+        let reaped = std::cell::RefCell::new(Vec::new());
+        let reap = |e: &ProxyEntry| reaped.borrow_mut().push(e.pid);
+        let deps = ResolveDeps {
+            probe: &|p| p != 9001,
+            port_free: &|_| true,
+            free_port: &|| Some(9100),
+            spawn: &|_| Some(556),
+            alive: &|_| true,
+            reap: &reap,
+            now: NOW,
+            session: 4242,
+        };
+        resolve(&mut reg, &base(), &deps);
+        assert_eq!(reaped.into_inner(), vec![77]);
+    }
+
+    #[test]
+    fn launch_records_its_session_on_the_proxy_it_uses() {
+        let mut reg = Registry::default();
+        resolve_reaping(&mut reg, &|_| true);
+        let entry = reg.find(&proxy_fingerprint(&base())).unwrap();
+        assert_eq!(
+            (entry.sessions.clone(), entry.last_used),
+            (vec![4242], NOW)
+        );
+    }
+
+    #[test]
+    fn kill_entry_leaves_a_reused_pid_alone() {
+        // Our own pid is alive but is neither headroom nor ssh: the check
+        // must refuse, or this test process would die.
+        assert!(!pid_runs(std::process::id(), "headroom proxy"));
+        assert!(pid_runs(std::process::id(), "whetstone"));
     }
 }

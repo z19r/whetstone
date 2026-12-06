@@ -226,12 +226,23 @@ pub fn install(extras: &str, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// Extras an upgrade must keep: the set uv recorded at install time, so a
+/// deliberately small install is not widened. An install uv knows nothing
+/// about gets the default set.
+pub(crate) fn upgrade_extras(recorded: Option<Vec<String>>) -> String {
+    match recorded {
+        Some(extras) if extras.is_empty() => "none".into(),
+        Some(extras) => extras.join(","),
+        None => "all".into(),
+    }
+}
+
 pub fn update() -> Result<ui::ComponentStatus> {
     let Some(old_ver) = installed_version() else {
         return Ok(ui::ComponentStatus::NotInstalled);
     };
 
-    let spec = package_spec("all");
+    let spec = package_spec(&upgrade_extras(recorded_extras()));
     let output = Command::new("uv")
         .args(["tool", "install", "--upgrade", &spec])
         .env("PYO3_USE_ABI3_FORWARD_COMPATIBILITY", "1")
@@ -683,5 +694,19 @@ requirements = [{ name = "headroom-ai" }]
     fn no_shadow_for_unknown_path() {
         let path = PathBuf::from("/opt/custom/bin/headroom");
         assert!(detect_shadowing_python(&path).is_none());
+    }
+
+    #[test]
+    fn upgrade_keeps_the_installed_extras() {
+        let some = |v: &[&str]| Some(v.iter().map(|s| s.to_string()).collect());
+        assert_eq!(
+            package_spec(&upgrade_extras(some(&["proxy"]))),
+            "headroom-ai[proxy]"
+        );
+        assert_eq!(package_spec(&upgrade_extras(some(&[]))), "headroom-ai");
+        assert_eq!(
+            package_spec(&upgrade_extras(None)),
+            "headroom-ai[proxy,code,mcp]"
+        );
     }
 }

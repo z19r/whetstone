@@ -23,53 +23,20 @@ fn set_proxy_env() {
 // both the detached `headroom proxy` child and the exec'd `headroom wrap`.
 const ANTHROPIC_TARGET_API_URL: &str = "ANTHROPIC_TARGET_API_URL";
 
-/// Export the configured upstream Anthropic API URL so a whetstone-spawned
-/// headroom proxy targets it. An externally-set env var wins over the stored
-/// setting, and blank/whitespace settings are ignored.
-fn apply_anthropic_api_url(setting: Option<&str>) {
-    if let Some(url) = resolve_anthropic_api_url(
-        setting,
-        env::var(ANTHROPIC_TARGET_API_URL).ok(),
-    ) {
-        env::set_var(ANTHROPIC_TARGET_API_URL, url);
+/// Export a stored setting as `key` so a whetstone-spawned proxy *and* the
+/// exec'd `headroom wrap claude` read the same value (for the savings profile
+/// that agreement is what avoids wrap's "missing --savings-profile"
+/// hot-restart). An externally-set env var wins over the stored setting.
+fn apply_env_setting(key: &str, setting: Option<&str>) {
+    if let Some(value) = resolve_env_setting(setting, env::var(key).ok()) {
+        env::set_var(key, value);
     }
 }
 
-/// Pure resolution for [`apply_anthropic_api_url`]: an existing non-empty env
+/// Pure resolution for [`apply_env_setting`]: an existing non-empty env
 /// override takes precedence; otherwise a non-blank setting is used. `None`
 /// means "leave the environment untouched".
-fn resolve_anthropic_api_url(
-    setting: Option<&str>,
-    existing_env: Option<String>,
-) -> Option<String> {
-    if existing_env.is_some_and(|v| !v.trim().is_empty()) {
-        return None;
-    }
-    setting
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-/// Export the configured Headroom savings profile so a whetstone-spawned proxy
-/// *and* the exec'd `headroom wrap claude` read the same profile from the
-/// environment (they both source it from `HEADROOM_SAVINGS_PROFILE`, so this
-/// keeps them in agreement and avoids wrap's "missing --savings-profile"
-/// hot-restart). An externally-set env var wins over the stored setting, and
-/// blank/whitespace settings are ignored.
-fn apply_savings_profile(setting: Option<&str>) {
-    if let Some(profile) = resolve_savings_profile_env(
-        setting,
-        env::var(HEADROOM_SAVINGS_PROFILE_ENV).ok(),
-    ) {
-        env::set_var(HEADROOM_SAVINGS_PROFILE_ENV, profile);
-    }
-}
-
-/// Pure resolution for [`apply_savings_profile`]: an existing non-empty env
-/// override takes precedence; otherwise a non-blank setting is used. `None`
-/// means "leave the environment untouched" (so Headroom's own default applies).
-fn resolve_savings_profile_env(
+fn resolve_env_setting(
     setting: Option<&str>,
     existing_env: Option<String>,
 ) -> Option<String> {
@@ -165,8 +132,14 @@ fn prepare_session(
     crate::proxy_registry::ProxySpec,
 ) {
     let resolved = resolved_settings();
-    apply_anthropic_api_url(resolved.anthropic_api_url.as_deref());
-    apply_savings_profile(resolved.savings_profile.as_deref());
+    apply_env_setting(
+        ANTHROPIC_TARGET_API_URL,
+        resolved.anthropic_api_url.as_deref(),
+    );
+    apply_env_setting(
+        HEADROOM_SAVINGS_PROFILE_ENV,
+        resolved.savings_profile.as_deref(),
+    );
 
     let hr_plan = headroom_env_plan();
     warn_ignored_headroom_env(&hr_plan.ignored);
@@ -239,21 +212,9 @@ fn select_proxy_port(spec: &crate::proxy_registry::ProxySpec) -> Option<u16> {
     let path = reg::registry_path()?;
     let lock_path = path.with_extension("lock");
     // Lock window must outlast a full readiness wait.
-    let _guard = reg::acquire_lock(
-        &lock_path,
-        Duration::from_secs(25),
-        Duration::from_secs(45),
-    )
-    .ok()?;
+    let _guard = reg::acquire_lock(&lock_path, Duration::from_secs(60)).ok()?;
 
     let mut registry = reg::Registry::load(&path);
-    // A tunnel whose far end died still holds its local port and its ssh
-    // process; reap it here, since `resolve` only forgets the entry.
-    for entry in &registry.entries {
-        if entry.remote.is_some() && !probe_port(entry.port) {
-            kill_pid(entry.pid);
-        }
-    }
     let probe = |p: u16| probe_port(p);
     let port_free = |p: u16| free_port_is_bindable(p);
     let free = || free_port();
@@ -266,6 +227,13 @@ fn select_proxy_port(spec: &crate::proxy_registry::ProxySpec) -> Option<u16> {
         port_free: &port_free,
         free_port: &free,
         spawn: &spawn,
+        alive: &pid_alive,
+        reap: &reg::kill_entry,
+        now: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        // `exec` keeps the pid, so this is the session's pid too.
+        session: std::process::id(),
     };
 
     let outcome = reg::resolve(&mut registry, spec, &deps);
@@ -333,12 +301,12 @@ fn headroom_env_plan() -> crate::headroom_env::HeadroomEnvPlan {
     })
 }
 
-/// Warn once per reserved key the user tried to set via `headroom_env`.
+/// Warn once per key in `headroom_env` that whetstone refuses to export.
 fn warn_ignored_headroom_env(ignored: &[String]) {
     for key in ignored {
         eprintln!(
-            "[WARN] whetstone: ignoring {key} in headroom_env \
-             (whetstone owns the proxy port)"
+            "[WARN] whetstone: ignoring {key:?} in headroom_env \
+             (only HEADROOM_* names are exported, and not HEADROOM_PORT)"
         );
     }
 }
@@ -371,12 +339,13 @@ fn spawn_proxy_ready(port: u16, memory: bool) -> Option<u32> {
     None
 }
 
-/// Best-effort SIGTERM; the pid may already be gone, so stay quiet.
-fn kill_pid(pid: u32) {
-    let _ = Command::new("kill")
-        .arg(pid.to_string())
+/// Is a process with this pid running? (Signal 0 only checks.)
+fn pid_alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
         .stderr(std::process::Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn wait_for_port(port: u16) -> bool {
@@ -409,7 +378,8 @@ fn spawn_remote_tunnel(
     if wait_for_port(port) {
         return Some(pid);
     }
-    kill_pid(pid);
+    // Our own child, spawned a moment ago: this pid cannot have been reused.
+    let _ = Command::new("kill").arg(pid.to_string()).status();
     eprintln!("[WARN] whetstone: ssh tunnel to {dest} did not come up");
     None
 }
@@ -947,17 +917,17 @@ mod tests {
     }
 
     #[test]
-    fn resolve_api_url_uses_setting_when_env_unset() {
+    fn resolve_env_setting_uses_setting_when_env_unset() {
         assert_eq!(
-            resolve_anthropic_api_url(Some("https://proxy.example"), None),
+            resolve_env_setting(Some("https://proxy.example"), None),
             Some("https://proxy.example".to_string())
         );
     }
 
     #[test]
-    fn resolve_api_url_env_override_wins() {
+    fn resolve_env_setting_env_override_wins() {
         assert_eq!(
-            resolve_anthropic_api_url(
+            resolve_env_setting(
                 Some("https://setting.example"),
                 Some("https://env.example".to_string())
             ),
@@ -966,52 +936,19 @@ mod tests {
     }
 
     #[test]
-    fn resolve_api_url_ignores_blank_setting() {
-        assert_eq!(resolve_anthropic_api_url(Some("   "), None), None);
-        assert_eq!(resolve_anthropic_api_url(None, None), None);
+    fn resolve_env_setting_ignores_blank_setting() {
+        assert_eq!(resolve_env_setting(Some("   "), None), None);
+        assert_eq!(resolve_env_setting(None, None), None);
     }
 
     #[test]
-    fn resolve_api_url_ignores_blank_env_override() {
+    fn resolve_env_setting_ignores_blank_env_override() {
         assert_eq!(
-            resolve_anthropic_api_url(
+            resolve_env_setting(
                 Some("https://setting.example"),
                 Some("  ".to_string())
             ),
             Some("https://setting.example".to_string())
-        );
-    }
-
-    #[test]
-    fn resolve_savings_profile_env_uses_setting_when_env_unset() {
-        assert_eq!(
-            resolve_savings_profile_env(Some("coding"), None),
-            Some("coding".to_string())
-        );
-    }
-
-    #[test]
-    fn resolve_savings_profile_env_override_wins() {
-        assert_eq!(
-            resolve_savings_profile_env(
-                Some("coding"),
-                Some("balanced".to_string())
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn resolve_savings_profile_env_ignores_blank_setting() {
-        assert_eq!(resolve_savings_profile_env(Some("   "), None), None);
-        assert_eq!(resolve_savings_profile_env(None, None), None);
-    }
-
-    #[test]
-    fn resolve_savings_profile_env_ignores_blank_override() {
-        assert_eq!(
-            resolve_savings_profile_env(Some("coding"), Some("  ".to_string())),
-            Some("coding".to_string())
         );
     }
 

@@ -164,7 +164,17 @@ fn update_from_native(old_ver: &str) -> Result<ui::ComponentStatus> {
     ui::info("native binary detected — installing via npm to fix stale update channel");
 
     run_npm_install()?;
-    cleanup_native_install();
+    // npm can succeed with its global bin dir missing from PATH; deleting the
+    // native copy then would leave no `claude` at all.
+    if another_claude_on_path() {
+        cleanup_native_install();
+    } else {
+        ui::warn(
+            "npm installed claude code, but its bin dir is not on PATH — \
+             keeping the native binary. Add npm's global bin to PATH and \
+             run `whetstone update` again.",
+        );
+    }
 
     let new_ver = installed_version().unwrap_or_else(|| old_ver.to_string());
     if new_ver != old_ver {
@@ -247,6 +257,19 @@ fn run_npm_install() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Is there a `claude` on PATH that is not the native install?
+fn another_claude_on_path() -> bool {
+    which::which_all("claude").is_ok_and(|paths| {
+        paths
+            .filter_map(|p| p.canonicalize().ok())
+            .any(|p| !is_native_path(&p))
+    })
+}
+
+fn is_native_path(path: &std::path::Path) -> bool {
+    path.to_string_lossy().contains(".local/share/claude/")
 }
 
 fn cleanup_native_install() {
@@ -495,5 +518,15 @@ mod tests {
         fix_install_method_in_config(dir.path());
 
         assert_eq!(fs::read_to_string(&config).unwrap(), garbage);
+    }
+
+    #[test]
+    fn native_install_paths_are_recognised() {
+        assert!(is_native_path(std::path::Path::new(
+            "/home/u/.local/share/claude/versions/2.1.0"
+        )));
+        assert!(!is_native_path(std::path::Path::new(
+            "/home/u/.npm-global/lib/node_modules/@anthropic-ai/claude-code/cli.js"
+        )));
     }
 }

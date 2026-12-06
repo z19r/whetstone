@@ -362,7 +362,8 @@ fn update_remote_headroom(
         DependencyDecision::UpToDate(v) => S::UpToDate(v),
         DependencyDecision::NotInstalled => S::NotInstalled,
         DependencyDecision::Refresh => {
-            if let Err(e) = crate::remote::install(dest, "all") {
+            let extras = headroom::upgrade_extras(headroom::recorded_extras());
+            if let Err(e) = crate::remote::install(dest, &extras) {
                 return S::Failed(format!("{e:#}"));
             }
             let new = crate::remote::status(dest).ok().and_then(|s| s.headroom);
