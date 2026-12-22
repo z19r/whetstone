@@ -2,6 +2,27 @@
 // Source of truth: repo-root CHANGELOG.md.
 window.WHETSTONE_CHANGELOG = [
   {
+    "ver": "3.19.2",
+    "date": "2026-12-22",
+    "sections": [
+      {
+        "name": "fixed",
+        "bullets": [
+          "install whetstone commands as skills, keep user skills on uninstall (#171)"
+        ]
+      },
+      {
+        "name": "changed",
+        "bullets": [
+          "bump serde from 1.0.229 to 1.0.230 (#170)",
+          "bump chrono from 0.4.45 to 0.4.46 (#169)",
+          "bump rusqlite from 0.43.0 to 0.44.0 (#168)",
+          "bump which from 8.0.6 to 8.0.7 (#166)"
+        ]
+      }
+    ]
+  },
+  {
     "ver": "3.19.1",
     "date": "2026-12-06",
     "sections": [
@@ -145,18 +166,6 @@ window.WHETSTONE_CHANGELOG = [
   },
   {
     "ver": "3.15.2",
-    "date": "2026-09-17",
-    "sections": [
-      {
-        "name": "fixed",
-        "bullets": [
-          "re-release of v3.15.0 (release workflow fix)"
-        ]
-      }
-    ]
-  },
-  {
-    "ver": "3.15.1",
     "date": "2026-09-17",
     "sections": [
       {
