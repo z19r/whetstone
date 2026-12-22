@@ -4,6 +4,22 @@ All notable changes to whetstone will be documented in this file.
 
 ## [Unreleased]
 
+## [3.19.2] - 2026-12-22
+
+### Fixed
+
+- install whetstone commands as skills, keep user skills on uninstall (#171)
+
+### Changed
+
+- bump serde from 1.0.229 to 1.0.230 (#170)
+- bump chrono from 0.4.45 to 0.4.46 (#169)
+- bump rusqlite from 0.43.0 to 0.44.0 (#168)
+- bump which from 8.0.6 to 8.0.7 (#166)
+- bump ureq from 3.5.2 to 3.6.0 (#167)
+- bump serde_json from 1.0.154 to 1.0.157 (#165)
+- refresh rtk instruction block to v2 condensed form (#164)
+
 ## [3.19.1] - 2026-12-06
 
 ### Fixed

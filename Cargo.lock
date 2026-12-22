@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "whetstone-cli"
-version = "3.19.1"
+version = "3.19.2"
 dependencies = [
  "anyhow",
  "chrono",
