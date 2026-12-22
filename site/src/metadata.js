@@ -15,7 +15,7 @@ window.WHETSTONE_META = {
     { id: "provider", label: "PROVIDER", sub: "ICM via icm init" },
   ],
   install: {
-    assetLine: "2 commands → .claude/commands/",
+    assetLine: "2 skills → .claude/skills/",
     hooksLine: "rtk init + icm init → ~/.claude/settings.json",
   },
 };

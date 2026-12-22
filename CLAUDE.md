@@ -12,8 +12,8 @@ Whetstone is a Rust CLI that installs and configures three token optimization to
 
 Single binary distribution. Users run `whetstone setup` from inside a git project. Global tools (Headroom, RTK) install once; the memory provider and version-pinned manifest are configured per-project.
 
-**Bundled assets** in this repo (v3 ships only slash commands and the DB schema — skills, rules, and hook scripts are no longer vendored):
-- `assets/commands/` — slash command `.md` files (copied to project's `.claude/commands/`)
+**Bundled assets** in this repo (v3 ships only its two `whetstone-*` skills and the DB schema — other skills, rules, and hook scripts are no longer vendored):
+- `assets/skills/` — `whetstone-*` skills (copied to project's `.claude/skills/<name>/`; legacy `.claude/commands/` copies are removed)
 - `assets/db/schema.sql` — the v2 session-database schema, kept for `migrate` and its tests
 
 ## Commands
@@ -181,7 +181,7 @@ Whetstone runs one Headroom proxy per distinct resolved config (savings profile,
 4. Shell profile: set `ANTHROPIC_BASE_URL` + ensure `~/.local/bin` on PATH
 5. Self-install binary to `~/.local/bin/whetstone`
 6. Prompt for memory provider (ICM or Skip)
-7. If a provider was chosen, `complete_setup`: copy slash commands, install the provider binary, run tool integrations (`src/integrations.rs`), run `doctor`, write the `.claude/whetstone.json` manifest, generate `STACK-SETUP.md`
+7. If a provider was chosen, `complete_setup`: copy the whetstone skills, install the provider binary, run tool integrations (`src/integrations.rs`), run `doctor`, write the `.claude/whetstone.json` manifest, generate `STACK-SETUP.md`
 
 **Hook system** — v3 no longer hand-writes `~/.claude/settings.json`. Whetstone delegates to each tool's own installer (`src/integrations.rs`), which writes its own hook entries; `whetstone doctor` reports drift.
 

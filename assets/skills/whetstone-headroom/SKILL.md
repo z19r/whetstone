@@ -1,3 +1,8 @@
+---
+name: whetstone-headroom
+description: Check the Headroom proxy and report token savings.
+---
+
 Check the Headroom proxy and report token savings.
 
 Run the health and stats endpoints, then summarize:

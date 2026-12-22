@@ -444,15 +444,30 @@ fn write_manifest(
     Ok(())
 }
 
+/// Copy each bundled skill into `.claude/skills/<name>/`, leaving the
+/// user's own skills alone, and drop the pre-skills
+/// `.claude/commands/<name>.md` copies older versions wrote.
 fn copy_subdirs(assets: &Path, claude_dir: &Path, force: bool) -> Result<()> {
-    let src = assets.join("commands");
+    let src = assets.join("skills");
     if !src.is_dir() {
         return Ok(());
     }
-    let dest = claude_dir.join("commands");
-    if force || !dest.is_dir() {
-        copy_dir_recursive(&src, &dest)?;
+    for entry in fs::read_dir(&src)? {
+        let entry = entry?;
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let dest = claude_dir.join("skills").join(&name);
+        if force || !dest.is_dir() {
+            copy_dir_recursive(&entry.path(), &dest)?;
+        }
+        let mut legacy = name.clone();
+        legacy.push(".md");
+        let _ = fs::remove_file(claude_dir.join("commands").join(legacy));
     }
+    // Only succeeds when the user has no commands of their own left.
+    let _ = fs::remove_dir(claude_dir.join("commands"));
     Ok(())
 }
 
@@ -647,5 +662,30 @@ mod tests {
         assert_eq!(build(Some("old"), Some("local")).as_deref(), Some("local"));
         assert_eq!(build(Some("old"), Some("")), None);
         assert_eq!(build(Some("old"), None).as_deref(), Some("old"));
+    }
+    #[test]
+    fn skills_install_beside_user_files_and_replace_legacy_commands() {
+        let assets = tempfile::tempdir().unwrap();
+        let skill = assets.path().join("skills/whetstone-status");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "new").unwrap();
+
+        let claude = tempfile::tempdir().unwrap();
+        let c = claude.path();
+        fs::create_dir_all(c.join("skills/mine")).unwrap();
+        fs::create_dir_all(c.join("commands")).unwrap();
+        fs::write(c.join("commands/whetstone-status.md"), "old").unwrap();
+
+        copy_subdirs(assets.path(), c, false).unwrap();
+
+        let got = c.join("skills/whetstone-status/SKILL.md");
+        assert_eq!(fs::read_to_string(got).unwrap(), "new");
+        assert!(c.join("skills/mine").is_dir());
+        assert!(!c.join("commands").exists());
+
+        fs::create_dir_all(c.join("commands")).unwrap();
+        fs::write(c.join("commands/user.md"), "keep").unwrap();
+        copy_subdirs(assets.path(), c, true).unwrap();
+        assert!(c.join("commands/user.md").is_file());
     }
 }
