@@ -24,7 +24,7 @@ pub const SCHEMA_VERSION: u32 = 2;
 /// expected hook layout shifts because we now delegate to a tool's init that
 /// emits a different shape. Phase 3 migration consults this to decide whether
 /// a fresh `whetstone setup` is needed.
-pub const INTEGRATION_VERSION: u32 = 1;
+pub const INTEGRATION_VERSION: u32 = 2;
 
 const MANIFEST_FILENAME: &str = "whetstone.json";
 

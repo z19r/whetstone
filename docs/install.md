@@ -76,7 +76,7 @@ The setup command will:
 5. Add `ANTHROPIC_BASE_URL` to your shell profile
 6. Copy the whetstone binary to `~/.local/bin`
 7. Prompt for memory provider (ICM or Skip)
-8. Copy v3 slash commands into `.claude/commands/`
+8. Copy the whetstone skills into `.claude/skills/`
 9. Run `icm init --mode standard` (skills + CLI + session hooks; no MCP)
 10. Write `.claude/whetstone.json` (manifest pinning whetstone + headroom + rtk + icm versions)
 11. Generate `STACK-SETUP.md` in your project root

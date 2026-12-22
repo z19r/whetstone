@@ -143,8 +143,23 @@ fn remove_project_files(project_dir: &Path) {
         return;
     }
 
-    for dir in ["skills", "db", "rules", "commands"] {
+    for dir in ["db", "rules"] {
         let _ = fs::remove_dir_all(claude.join(dir));
+    }
+    // skills/ and commands/ also hold the user's own; remove only ours.
+    let ours = ["whetstone-headroom", "whetstone-status"];
+    for name in ours.iter().chain(crate::migrate::MANAGED_SKILLS) {
+        let _ = fs::remove_dir_all(claude.join("skills").join(name));
+    }
+    for name in ours {
+        let _ =
+            fs::remove_file(claude.join("commands").join(format!("{name}.md")));
+    }
+    for name in crate::migrate::MANAGED_COMMANDS {
+        let _ = fs::remove_file(claude.join("commands").join(name));
+    }
+    for dir in ["skills", "commands"] {
+        let _ = fs::remove_dir(claude.join(dir));
     }
     for file in ["MEMSTACK.md", "config.local.json", "whetstone.json"] {
         let _ = fs::remove_file(claude.join(file));

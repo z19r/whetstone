@@ -1,3 +1,8 @@
+---
+name: whetstone-status
+description: Summarize the whetstone install for this project.
+---
+
 Summarize the whetstone install for this project.
 
 Run the doctor:
